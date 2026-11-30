@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { WorkflowsManager } from "@/components/settings/workflows-manager";
 import { Skeleton } from "@/components/ui/skeleton";
-import { getCurrentUser } from "@/server/auth";
+import { getCurrentUser, canWrite } from "@/server/auth";
 import { getCatalogUsage } from "@/server/queries/catalog";
 import { getLookups } from "@/server/queries/lookups";
 
@@ -19,11 +19,6 @@ export default function WorkflowsSettingsPage() {
 async function Content() {
   const [lookups, usage, user] = await Promise.all([getLookups(), getCatalogUsage(), getCurrentUser()]);
   return (
-    <WorkflowsManager
-      workflows={lookups.workflows}
-      roles={lookups.roles}
-      usage={usage.workflows}
-      canEdit={user.access === "admin"}
-    />
+    <WorkflowsManager workflows={lookups.workflows} usage={usage.workflows} canEdit={canWrite(user, "admin")} />
   );
 }

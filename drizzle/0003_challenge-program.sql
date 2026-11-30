@@ -1,0 +1,1 @@
+ALTER TABLE `challenges` ADD `program` text DEFAULT 'AMZL' NOT NULL;

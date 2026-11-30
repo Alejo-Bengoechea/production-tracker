@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { UsersManager } from "@/components/settings/users-manager";
 import { Skeleton } from "@/components/ui/skeleton";
-import { getCurrentUser } from "@/server/auth";
+import { getCurrentUser, canWrite } from "@/server/auth";
 import { getTeamWorkload } from "@/server/queries/insights";
 import { getLookups } from "@/server/queries/lookups";
 
@@ -18,6 +18,6 @@ export default function UsersSettingsPage() {
 
 async function Content() {
   const [lookups, user, team] = await Promise.all([getLookups(), getCurrentUser(), getTeamWorkload()]);
-  const stats = Object.fromEntries(team.members.map((m) => [m.user.id, { open: m.inProgress + m.pending }]));
-  return <UsersManager users={lookups.users} roles={lookups.roles} canEdit={user.access === "admin"} stats={stats} />;
+  const stats = Object.fromEntries(team.members.map((m) => [m.user.id, { open: m.resourceCount }]));
+  return <UsersManager users={lookups.users} roles={lookups.userRoles} canEdit={canWrite(user, "admin")} actorAccess={user.access} stats={stats} />;
 }

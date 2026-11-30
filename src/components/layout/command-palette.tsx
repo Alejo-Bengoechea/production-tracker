@@ -1,14 +1,15 @@
 "use client";
 
 import {
-  Bell,
+  Wallet,
   FolderKanban,
   History,
   Inbox,
   Layers,
   LayoutDashboard,
+  ListTodo,
   Moon,
-  Plus,
+  Palmtree,
   Settings,
   Sun,
   Users,
@@ -16,7 +17,7 @@ import {
 import { useTheme } from "next-themes";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { StatusIcon } from "@/components/shared/icons";
+import { StateIcon } from "@/components/shared/icons";
 import {
   CommandDialog,
   CommandEmpty,
@@ -25,7 +26,6 @@ import {
   CommandItem,
   CommandList,
   CommandSeparator,
-  CommandShortcut,
 } from "@/components/ui/command";
 import { ui, useUi } from "@/lib/ui-store";
 import { searchResourcesAction } from "@/server/actions/resources";
@@ -35,19 +35,21 @@ type SearchResult = Awaited<ReturnType<typeof searchResourcesAction>>[number];
 
 const PAGES = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/recursos", label: "Recursos · Tabla", icon: Layers },
-  { href: "/recursos?vista=kanban", label: "Recursos · Kanban", icon: Layers },
-  { href: "/recursos?vista=calendario", label: "Recursos · Calendario", icon: Layers },
-  { href: "/recursos?vista=cronograma", label: "Recursos · Cronograma", icon: Layers },
+  { href: "/recursos", label: "Producción · Tracker", icon: Layers },
+  { href: "/recursos?vista=tabla", label: "Producción · Tabla", icon: Layers },
+  { href: "/recursos?vista=calendario", label: "Producción · Calendario", icon: Layers },
+  { href: "/recursos?vista=cronograma", label: "Producción · Gantt", icon: Layers },
   { href: "/mi-trabajo", label: "Mi trabajo", icon: Inbox },
+  { href: "/tareas", label: "Tareas", icon: ListTodo },
   { href: "/equipo", label: "Equipo y carga", icon: Users },
-  { href: "/programas", label: "Programas", icon: FolderKanban },
-  { href: "/alertas", label: "Alertas y plazos", icon: Bell },
+  { href: "/vacaciones", label: "Vacaciones", icon: Palmtree },
+  { href: "/programas", label: "Productos", icon: FolderKanban },
+  { href: "/finanzas", label: "Finanzas", icon: Wallet },
   { href: "/actividad", label: "Historial de actividad", icon: History },
   { href: "/configuracion", label: "Configuración", icon: Settings },
 ];
 
-export function CommandPalette({ lookups }: { lookups: Lookups }) {
+export function CommandPalette({ lookups, readOnly }: { lookups: Lookups; readOnly: boolean }) {
   const open = useUi((s) => s.paletteOpen);
   const router = useRouter();
   const { resolvedTheme, setTheme } = useTheme();
@@ -73,7 +75,6 @@ export function CommandPalette({ lookups }: { lookups: Lookups }) {
     setQuery("");
     router.push(href);
   };
-  const statusById = new Map(lookups.statuses.map((s) => [s.id, s]));
   const visibleResults = query.trim().length >= 2 ? results : [];
 
   return (
@@ -84,41 +85,28 @@ export function CommandPalette({ lookups }: { lookups: Lookups }) {
         if (!o) setQuery("");
       }}
       title="Buscar"
-      description="Busca recursos, programas o navega por la aplicación"
+      description="Busca challenges, programas o navega por la aplicación"
       className="sm:max-w-xl"
     >
       <CommandInput placeholder="Buscar por código, título o código LMS…" value={query} onValueChange={setQuery} />
       <CommandList className="max-h-[420px]">
         <CommandEmpty>Sin resultados.</CommandEmpty>
         {visibleResults.length > 0 && (
-          <CommandGroup heading="Recursos">
-            {visibleResults.map((r) => {
-              const status = statusById.get(r.statusId);
-              return (
-                <CommandItem key={r.id} value={`${r.code} ${r.title} ${r.externalCode ?? ""}`} onSelect={() => go(`/recursos/${r.id}`)}>
-                  {status && <StatusIcon category={status.category} color={status.color} />}
-                  <span className="font-mono text-xs text-muted-foreground">{r.code}</span>
-                  <span className="truncate">{r.title}</span>
-                </CommandItem>
-              );
-            })}
+          <CommandGroup heading="Challenges">
+            {visibleResults.map((r) => (
+              <CommandItem key={r.id} value={`${r.code} ${r.title} ${r.externalCode ?? ""}`} onSelect={() => go(`/recursos/${r.id}`)}>
+                <StateIcon state={r.state} />
+                <span className="font-mono text-xs text-muted-foreground">{r.code}</span>
+                <span className="truncate">{r.title}</span>
+              </CommandItem>
+            ))}
           </CommandGroup>
         )}
-        <CommandGroup heading="Acciones">
-          <CommandItem
-            value="nuevo recurso crear"
-            onSelect={() => {
-              ui.setPalette(false);
-              ui.openCreate();
-            }}
-          >
-            <Plus /> Nuevo recurso
-            <CommandShortcut>C</CommandShortcut>
-          </CommandItem>
+        {!readOnly && <CommandGroup heading="Acciones">
           <CommandItem value="cambiar tema oscuro claro" onSelect={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}>
             {resolvedTheme === "dark" ? <Sun /> : <Moon />} Cambiar a tema {resolvedTheme === "dark" ? "claro" : "oscuro"}
           </CommandItem>
-        </CommandGroup>
+        </CommandGroup>}
         <CommandSeparator />
         <CommandGroup heading="Ir a">
           {PAGES.map((p) => (
@@ -142,7 +130,7 @@ export function CommandPalette({ lookups }: { lookups: Lookups }) {
   );
 }
 
-/** Atajos globales: Ctrl/⌘+K abre la búsqueda, C crea un recurso. */
+/** Ctrl/⌘+K abre la búsqueda global. */
 export function KeyboardShortcuts() {
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -150,18 +138,6 @@ export function KeyboardShortcuts() {
         e.preventDefault();
         ui.togglePalette();
         return;
-      }
-      const target = e.target as HTMLElement | null;
-      const typing =
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable);
-      if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === "c" && !document.querySelector("[role=dialog]")) {
-        e.preventDefault();
-        ui.openCreate();
       }
     }
     window.addEventListener("keydown", onKeyDown);

@@ -11,7 +11,7 @@ import {
 import { useRef, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { cn } from "cn";
-import { PriorityIcon, StatusIcon, TypeIcon } from "@/components/shared/icons";
+import { PriorityIcon, StateIcon, TypeIcon } from "@/components/shared/icons";
 import { ColorDot } from "@/components/shared/misc";
 import { UserAvatar } from "@/components/shared/user-avatar";
 import { Button } from "@/components/ui/button";
@@ -28,14 +28,16 @@ import {
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
-import { PRIORITIES } from "@/db/schema";
-import { PRIORITY_META } from "@/lib/constants";
+import { CHALLENGE_STATUSES, PRIORITIES } from "@/db/schema";
+import { CHALLENGE_STATUS_META } from "@/lib/domain/challenge-pipeline";
+import { CHALLENGE_STATE_META, PRIORITY_META } from "@/lib/constants";
+import { CHALLENGE_DISPLAY_STATES } from "@/lib/domain/challenge-state";
 import { formatDate } from "@/lib/domain/dates";
 import { DUE_FILTERS, FILTER_PARAM, type ResourceFilters } from "@/lib/filters";
 import { saveViewAction } from "@/server/actions/session";
 import type { Lookups } from "@/server/queries/lookups";
 
-type ListKey = "statuses" | "assignees" | "programs" | "clients" | "types" | "priorities" | "projects";
+type ListKey = "states" | "productionStatuses" | "workflows" | "assignees" | "programs" | "clients" | "types" | "priorities" | "projects";
 
 interface FilterOption {
   value: string;
@@ -49,12 +51,14 @@ export function FilterBar({
   setParams,
   queryString,
   total,
+  readOnly,
 }: {
   lookups: Lookups;
   filters: ResourceFilters;
   setParams: (updates: Record<string, string | null>) => void;
   queryString: string;
   total: number;
+  readOnly: boolean;
 }) {
   const [q, setQ] = useState(filters.q ?? "");
   const [prevQ, setPrevQ] = useState(filters.q);
@@ -75,26 +79,34 @@ export function FilterBar({
   }
 
   const options: Record<ListKey, { label: string; items: FilterOption[] }> = {
-    statuses: {
-      label: "Estado",
-      items: lookups.statuses.map((s) => ({ value: s.id, label: s.name, icon: <StatusIcon category={s.category} color={s.color} /> })),
+    productionStatuses: {
+      label: "Estado de producción",
+      items: CHALLENGE_STATUSES.map((value) => ({ value, label: CHALLENGE_STATUS_META[value].label })),
+    },
+    workflows: {
+      label: "Flujo de producción",
+      items: lookups.workflows.map(({ id, name }) => ({ value: id, label: name })),
+    },
+    states: {
+      label: "Visualización",
+      items: CHALLENGE_DISPLAY_STATES.map((s) => ({ value: s, label: CHALLENGE_STATE_META[s].label, icon: <StateIcon state={s} /> })),
     },
     assignees: {
       label: "Responsable",
-      items: lookups.users
-        .filter((u) => u.active && u.access !== "viewer")
+      items: [...lookups.users, ...lookups.people]
+        .filter((u) => u.active)
         .map((u) => ({ value: u.id, label: u.name, icon: <UserAvatar user={u} size="xs" /> })),
     },
     clients: {
       label: "Cliente",
-      items: lookups.clients.map((c) => ({ value: c.id, label: c.name, icon: <ColorDot color={c.color} /> })),
+      items: lookups.clients.map((c) => ({ value: c.id, label: `${c.name} (${c.code})`, icon: <ColorDot color={c.color} /> })),
     },
     programs: {
       label: "Programa",
       items: lookups.programs.map((p) => ({ value: p.id, label: `${p.code} · ${p.name}`, icon: <ColorDot color={p.color} /> })),
     },
     projects: {
-      label: "Proyecto",
+      label: "Journey",
       items: lookups.projects
         .filter((p) => !filters.programs.length || filters.programs.includes(p.programId))
         .map((p) => ({
@@ -133,7 +145,7 @@ export function FilterBar({
           onBlur={() => setFocused(false)}
           placeholder="Buscar código, título, LMS…"
           className="h-7 w-56 pl-7 text-[13px]"
-          aria-label="Buscar recursos"
+          aria-label="Buscar challenges"
         />
       </div>
 
@@ -235,9 +247,9 @@ export function FilterBar({
 
       <div className="ml-auto flex items-center gap-2">
         <span className="text-xs text-muted-foreground tabular">
-          {total} {total === 1 ? "recurso" : "recursos"}
+          {total} {total === 1 ? "challenge" : "challenges"}
         </span>
-        <SaveViewButton queryString={queryString} />
+        {!readOnly && <SaveViewButton queryString={queryString} />}
         <Button variant="ghost" size="sm" asChild>
           <a href={`/api/export?${queryString}`} download>
             <Download /> CSV
@@ -314,7 +326,10 @@ function SaveViewButton({ queryString }: { queryString: string }) {
   const [name, setName] = useState("");
   const [pending, startTransition] = useTransition();
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={(next) => {
+      setOpen(next);
+      if (!next) setName("");
+    }}>
       <PopoverTrigger asChild>
         <Button variant="ghost" size="sm">
           <Bookmark /> Guardar vista

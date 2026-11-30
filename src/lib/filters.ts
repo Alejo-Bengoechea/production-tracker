@@ -1,4 +1,5 @@
-import { PRIORITIES, type Priority } from "@/db/schema";
+import { CHALLENGE_STATUSES, PRIORITIES, type ChallengeStatus, type Priority } from "@/db/schema";
+import { CHALLENGE_DISPLAY_STATES, type ChallengeDisplayState } from "@/lib/domain/challenge-state";
 import type { ViewKey } from "./constants";
 
 /**
@@ -10,7 +11,9 @@ export interface ResourceFilters {
   clients: string[];
   programs: string[];
   projects: string[];
-  statuses: string[];
+  states: ChallengeDisplayState[];
+  productionStatuses: ChallengeStatus[];
+  workflows: string[];
   assignees: string[];
   types: string[];
   priorities: Priority[];
@@ -34,7 +37,9 @@ export const FILTER_PARAM = {
   clients: "cliente",
   programs: "programa",
   projects: "proyecto",
-  statuses: "estado",
+  states: "estado",
+  productionStatuses: "produccion",
+  workflows: "flujo",
   assignees: "responsable",
   types: "tipo",
   priorities: "prioridad",
@@ -68,7 +73,12 @@ export function parseFilters(params: RawParams): ResourceFilters {
     clients: list(params[FILTER_PARAM.clients]),
     programs: list(params[FILTER_PARAM.programs]),
     projects: list(params[FILTER_PARAM.projects]),
-    statuses: list(params[FILTER_PARAM.statuses]),
+    states: list(params[FILTER_PARAM.states]).filter((s): s is ChallengeDisplayState =>
+      (CHALLENGE_DISPLAY_STATES as readonly string[]).includes(s),
+    ),
+    productionStatuses: list(params[FILTER_PARAM.productionStatuses]).filter((s): s is ChallengeStatus =>
+      (CHALLENGE_STATUSES as readonly string[]).includes(s)),
+    workflows: list(params[FILTER_PARAM.workflows]),
     assignees: list(params[FILTER_PARAM.assignees]),
     types: list(params[FILTER_PARAM.types]),
     priorities: list(params[FILTER_PARAM.priorities]).filter((p): p is Priority =>
@@ -87,7 +97,9 @@ export function countActiveFilters(f: ResourceFilters): number {
     f.clients.length +
     f.programs.length +
     f.projects.length +
-    f.statuses.length +
+    f.states.length +
+    f.productionStatuses.length +
+    f.workflows.length +
     f.assignees.length +
     f.types.length +
     f.priorities.length +
@@ -99,20 +111,7 @@ export function countActiveFilters(f: ResourceFilters): number {
 
 export function parseView(value: string | string[] | undefined): ViewKey {
   const v = single(value);
-  return v === "kanban" || v === "calendario" || v === "cronograma" ? v : "tabla";
-}
-
-export const KANBAN_GROUPS = [
-  { value: "estado", label: "Estado" },
-  { value: "etapa", label: "Etapa" },
-  { value: "prioridad", label: "Prioridad" },
-  { value: "programa", label: "Programa" },
-] as const;
-export type KanbanGroup = (typeof KANBAN_GROUPS)[number]["value"];
-
-export function parseKanbanGroup(value: string | string[] | undefined): KanbanGroup {
-  const v = single(value);
-  return KANBAN_GROUPS.some((g) => g.value === v) ? (v as KanbanGroup) : "estado";
+  return v === "tabla" || v === "calendario" || v === "cronograma" ? v : "tracker";
 }
 
 export function firstParam(value: string | string[] | undefined): string | undefined {

@@ -1,11 +1,13 @@
 "use client";
 
+import { VacationConflict } from "@/components/shared/vacation-conflict";
+
 import { ArrowDown, ArrowUp, ChevronRight, Layers, Link2, Trash2, X } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { cn } from "cn";
-import { PriorityIcon, StatusIcon, TypeIcon } from "@/components/shared/icons";
-import { ColorDot, DueDate, EmptyState, ProgressBar } from "@/components/shared/misc";
+import { PriorityIcon, StateIcon } from "@/components/shared/icons";
+import { ColorDot, DueDate, EmptyState } from "@/components/shared/misc";
 import { UserAvatar } from "@/components/shared/user-avatar";
 import {
   AlertDialog,
@@ -29,16 +31,20 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { PRIORITIES } from "@/db/schema";
-import { CLOSED_CATEGORIES, PRIORITY_META } from "@/lib/constants";
+import { ENTITY_STATES, PRIORITIES } from "@/db/schema";
+import { CHALLENGE_STATE_META, PRIORITY_META } from "@/lib/constants";
+import { canEditChallengeDisplayState, CHALLENGE_DISPLAY_STATES } from "@/lib/domain/challenge-state";
 import { timeAgo } from "@/lib/domain/dates";
+import { isTechnicalRole, TECHNICAL_ROLES } from "@/lib/domain/production-roles";
 import type { Lookups } from "@/server/queries/lookups";
 import type { ResourceRow } from "@/server/queries/resources";
-import { InlineDate, OptionPicker, PriorityPicker, StagePicker, StatusPicker, UserPicker } from "./pickers";
+import { InlineDate, MultiOptionPicker, PriorityPicker, StatePicker, UserPicker } from "./pickers";
+import { ProductionAssigneePicker } from "./production-assignee-picker";
+import { ProductionStatusPicker } from "./production-status-picker";
 import type { ResourceRowsApi } from "./use-resource-rows";
 
 export type TableGroup = "ninguno" | "estado" | "programa" | "prioridad";
-type SortKey = "code" | "title" | "status" | "stage" | "priority" | "program" | "type" | "start" | "due" | "progress" | "updated";
+type SortKey = "code" | "title" | "status" | "priority" | "program" | "type" | "start" | "due" | "updated";
 
 export function ResourceTable({
   api,
@@ -59,38 +65,30 @@ export function ResourceTable({
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const maps = useMemo(() => {
-    const stageIndex = new Map<string, number>();
-    for (const w of lookups.workflows) w.stages.forEach((s, i) => stageIndex.set(s.id, i));
     return {
-      status: new Map(lookups.statuses.map((s) => [s.id, s])),
       program: new Map(lookups.programs.map((p) => [p.id, p])),
       type: new Map(lookups.types.map((t) => [t.id, t])),
-      user: new Map(lookups.users.map((u) => [u.id, u])),
-      workflow: new Map(lookups.workflows.map((w) => [w.id, w])),
-      project: new Map(lookups.projects.map((p) => [p.id, p])),
-      stageIndex,
     };
   }, [lookups]);
 
   const sorted = useMemo(() => {
+    const STATE_RANK: Record<ResourceRow["state"], number> = { in_production: 0, active: 1, inactive: 2, archived: 3 };
     const value = (r: ResourceRow): string | number => {
       switch (sort.key) {
         case "code": return r.code;
         case "title": return r.title.toLowerCase();
-        case "status": return maps.status.get(r.statusId)?.sortOrder ?? 99;
-        case "stage": return r.currentStageId ? (maps.stageIndex.get(r.currentStageId) ?? 99) : 99;
+        case "status": return STATE_RANK[r.state];
         case "priority": return PRIORITY_META[r.priority].rank;
         case "program": return maps.program.get(r.programId)?.code ?? "";
-        case "type": return maps.type.get(r.typeId)?.name ?? "";
+        case "type": return [r.typeId, ...r.additionalTypeIds].map((id) => maps.type.get(id)?.name ?? "").join(", ");
         case "start": return r.startDate ?? "9999";
         case "due": return r.dueDate ?? "9999";
-        case "progress": return r.progress;
         case "updated": return -new Date(r.updatedAt).getTime();
       }
     };
-    const closedRank = (r: ResourceRow) => (CLOSED_CATEGORIES.includes(r.statusCategory) ? 1 : 0);
+    const closedRank = (r: ResourceRow) => (r.state === "archived" ? 1 : 0);
     return [...api.rows].sort((a, b) => {
-      // Ordenando por deadline, lo cerrado (entregado/cancelado) siempre va al final.
+      // Ordenando por deadline, lo archivado siempre va al final.
       if (sort.key === "due" && closedRank(a) !== closedRank(b)) return closedRank(a) - closedRank(b);
       const va = value(a);
       const vb = value(b);
@@ -101,12 +99,12 @@ export function ResourceTable({
   const groups = useMemo(() => {
     if (group === "ninguno") return [{ key: "all", label: "", color: "", icon: null as React.ReactNode, rows: sorted }];
     if (group === "estado") {
-      return lookups.statuses.map((s) => ({
-        key: s.id,
-        label: s.name,
-        color: s.color,
-        icon: <StatusIcon category={s.category} color={s.color} />,
-        rows: sorted.filter((r) => r.statusId === s.id),
+      return CHALLENGE_DISPLAY_STATES.map((s) => ({
+        key: s,
+        label: CHALLENGE_STATE_META[s].label,
+        color: CHALLENGE_STATE_META[s].color,
+        icon: <StateIcon state={s} />,
+        rows: sorted.filter((r) => r.state === s),
       }));
     }
     if (group === "prioridad") {
@@ -138,8 +136,8 @@ export function ResourceTable({
     return (
       <EmptyState
         icon={Layers}
-        title="No hay recursos que coincidan"
-        description="Ajusta los filtros o crea un nuevo recurso formativo."
+        title="No hay challenges que coincidan"
+        description="Ajusta los filtros o crea un nuevo challenge formativo."
       />
     );
   }
@@ -157,9 +155,9 @@ export function ResourceTable({
                 onCheckedChange={(v) => setSelected(v ? new Set(visibleIds) : new Set())}
               />
             </th>
-            <SortHeader sort={sort} onSort={toggleSort} k="title" className="sticky left-9 z-10 w-[360px] min-w-[360px]">Recurso</SortHeader>
-            <SortHeader sort={sort} onSort={toggleSort} k="status">Estado</SortHeader>
-            <SortHeader sort={sort} onSort={toggleSort} k="stage">Etapa</SortHeader>
+            <SortHeader sort={sort} onSort={toggleSort} k="title" className="sticky left-9 z-10 w-[360px] min-w-[360px]">Challenge</SortHeader>
+            <SortHeader sort={sort} onSort={toggleSort} k="status">Visualización</SortHeader>
+            <SortHeader sort={sort} onSort={toggleSort}>Estado de producción</SortHeader>
             <SortHeader sort={sort} onSort={toggleSort} k="priority">Prioridad</SortHeader>
             {lookups.roles.map((role) => (
               <SortHeader sort={sort} onSort={toggleSort} key={role.id}>
@@ -169,10 +167,10 @@ export function ResourceTable({
               </SortHeader>
             ))}
             <SortHeader sort={sort} onSort={toggleSort} k="program">Programa</SortHeader>
-            <SortHeader sort={sort} onSort={toggleSort} k="type">Tipo</SortHeader>
+            <SortHeader sort={sort} onSort={toggleSort}>Flujo de producción</SortHeader>
+            <SortHeader sort={sort} onSort={toggleSort} k="type">Tipos</SortHeader>
             <SortHeader sort={sort} onSort={toggleSort} k="start">Inicio</SortHeader>
             <SortHeader sort={sort} onSort={toggleSort} k="due">Deadline</SortHeader>
-            <SortHeader sort={sort} onSort={toggleSort} k="progress">Progreso</SortHeader>
             <SortHeader sort={sort} onSort={toggleSort} k="updated">Actualizado</SortHeader>
           </tr>
         </thead>
@@ -212,7 +210,6 @@ export function ResourceTable({
                       r={r}
                       api={api}
                       lookups={lookups}
-                      maps={maps}
                       today={today}
                       canEdit={canEdit}
                       selected={selected.has(r.id)}
@@ -239,12 +236,12 @@ export function ResourceTable({
           </span>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button size="sm" variant="ghost">Estado</Button>
+              <Button size="sm" variant="ghost" disabled={api.rows.some((row) => selected.has(row.id) && !canEditChallengeDisplayState(row.state))}>Estado de visualización</Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent className="w-52" side="top">
-              {lookups.statuses.map((s) => (
-                <DropdownMenuItem key={s.id} onSelect={() => api.bulk(selection, { statusId: s.id })}>
-                  <StatusIcon category={s.category} color={s.color} /> {s.name}
+              {ENTITY_STATES.map((s) => (
+                <DropdownMenuItem key={s} onSelect={() => api.bulk(selection, { state: s })}>
+                  <StateIcon state={s} /> {CHALLENGE_STATE_META[s].label}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>
@@ -277,7 +274,7 @@ export function ResourceTable({
                       <UserAvatar user={null} size="sm" /> Sin asignar
                     </DropdownMenuItem>
                     {lookups.users
-                      .filter((u) => u.active && u.access !== "viewer")
+                      .filter((u) => u.active)
                       .sort((a, b) => Number(b.roleId === role.id) - Number(a.roleId === role.id))
                       .map((u) => (
                         <DropdownMenuItem key={u.id} onSelect={() => api.bulkAssign(selection, role.id, u.id)}>
@@ -302,10 +299,10 @@ export function ResourceTable({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              ¿Eliminar {selection.length} {selection.length === 1 ? "recurso" : "recursos"}?
+              ¿Eliminar {selection.length} {selection.length === 1 ? "challenge" : "challenges"}?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Se eliminarán sus etapas, comentarios y dependencias. El historial de actividad se conserva. Esta acción no se puede deshacer.
+              Se eliminarán sus comentarios y dependencias. El historial de actividad se conserva. Esta acción no se puede deshacer.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -357,20 +354,10 @@ function GroupRows({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
-type Maps = {
-  status: Map<string, Lookups["statuses"][number]>;
-  program: Map<string, Lookups["programs"][number]>;
-  type: Map<string, Lookups["types"][number]>;
-  user: Map<string, Lookups["users"][number]>;
-  workflow: Map<string, Lookups["workflows"][number]>;
-  project: Map<string, Lookups["projects"][number]>;
-};
-
 function Row({
   r,
   api,
   lookups,
-  maps,
   today,
   canEdit,
   selected,
@@ -379,16 +366,15 @@ function Row({
   r: ResourceRow;
   api: ResourceRowsApi;
   lookups: Lookups;
-  maps: Maps;
   today: string;
   canEdit: boolean;
   selected: boolean;
   onSelect: (v: boolean) => void;
 }) {
-  const closed = CLOSED_CATEGORIES.includes(r.statusCategory);
-  const workflow = maps.workflow.get(r.workflowId);
+  const closed = r.state === "archived";
   const td = "h-10 border-b px-1 align-middle";
   const sticky = cn("sticky z-[1] transition-colors", selected ? "bg-primary/5" : "bg-background group-hover:bg-subtle");
+  const program = lookups.programs.find(({ id }) => id === r.programId);
 
   return (
     <tr className={cn("group", selected ? "bg-primary/5" : "hover:bg-subtle")}>
@@ -407,30 +393,30 @@ function Row({
           >
             {r.title}
           </Link>
+          <VacationConflict conflicts={r.vacationConflicts} />
           {r.blockedBy > 0 && (
-            <span title={`Depende de ${r.blockedBy} recurso(s) no entregado(s)`} className="shrink-0 text-warning">
+            <span title={`Depende de ${r.blockedBy} challenge(s) no entregado(s)`} className="shrink-0 text-warning">
               <Link2 className="size-3.5" />
             </span>
           )}
         </div>
       </td>
       <td className={td}>
-        <StatusPicker value={r.statusId} statuses={lookups.statuses} onChange={(v) => api.setStatus(r.id, v)} disabled={!canEdit} className="w-[150px]" />
+        <StatePicker value={r.state} onChange={(v) => api.setState(r.id, v)} disabled={!canEdit} className="w-[150px]" />
       </td>
       <td className={td}>
-        <StagePicker
-          value={r.currentStageId}
-          stages={workflow?.stages ?? []}
-          onChange={(v) => api.setStage(r.id, v)}
-          disabled={!canEdit || closed}
-          className="w-[200px]"
-        />
+        <ProductionStatusPicker value={r.productionStatus} disabled={!canEdit || !r.production} onChange={(status) => api.setProductionStatus(r, status)} />
       </td>
       <td className={td}>
         <PriorityPicker value={r.priority} onChange={(v) => api.setPriority(r.id, v)} disabled={!canEdit} className="w-[110px]" />
       </td>
-      {lookups.roles.map((role) => (
-        <td key={role.id} className={td}>
+      {lookups.roles.map((role) => {
+        const key = role.key;
+        const production = r.production;
+        return <td key={role.id} className={td}>
+          {production && isTechnicalRole(key) ? <ProductionAssigneePicker role={key} users={lookups.users} people={lookups.people}
+            userId={production[TECHNICAL_ROLES[key].user]} personId={production[TECHNICAL_ROLES[key].person]}
+            disabled={!canEdit} onChange={(assignment) => api.assignProduction(r, key, assignment)} /> :
           <UserPicker
             value={r.assignments[role.id]}
             users={lookups.users}
@@ -439,26 +425,22 @@ function Row({
             disabled={!canEdit}
             placeholder="—"
             className="w-[150px]"
-          />
-        </td>
-      ))}
+          />}
+        </td>;
+      })}
       <td className={td}>
-        <OptionPicker
-          value={r.programId}
-          label="Programa"
-          disabled={!canEdit}
-          options={lookups.programs.map((p) => ({ value: p.id, label: p.code, hint: p.name, icon: <ColorDot color={p.color} /> }))}
-          onChange={(v) => v && api.update(r.id, { programId: v }, { projectId: null })}
-          className="w-[150px]"
-        />
+        <span className="flex w-[150px] items-center gap-2 px-2" title={program?.name}>
+          {program && <><ColorDot color={program.color} /> {program.code}</>}
+        </span>
       </td>
+      <td className={cn(td, "px-2 text-xs")}>{r.workflowName}</td>
       <td className={td}>
-        <OptionPicker
-          value={r.typeId}
-          label="Tipo"
+        <MultiOptionPicker
+          value={[r.typeId, ...r.additionalTypeIds]}
+          label="Tipos"
           disabled={!canEdit}
-          options={lookups.types.map((t) => ({ value: t.id, label: t.name, icon: <TypeIcon icon={t.icon} /> }))}
-          onChange={(v) => v && api.update(r.id, { typeId: v })}
+          options={lookups.types.map((t) => ({ value: t.id, label: t.name }))}
+          onChange={([typeId, ...additionalTypeIds]) => typeId && api.update(r.id, { typeId, additionalTypeIds })}
           className="w-[140px]"
         />
       </td>
@@ -469,12 +451,6 @@ function Row({
         <div className="flex items-center gap-1">
           <InlineDate value={r.dueDate} onChange={(v) => api.update(r.id, { dueDate: v })} disabled={!canEdit} ariaLabel="Deadline" />
           <DueDate date={r.dueDate} today={today} closed={closed} className="w-14 text-[11px]" />
-        </div>
-      </td>
-      <td className={cn(td, "px-2")}>
-        <div className="flex w-[110px] items-center gap-2">
-          <ProgressBar value={r.progress} />
-          <span className="w-8 text-right text-[11px] text-muted-foreground tabular">{r.progress}%</span>
         </div>
       </td>
       <td className={cn(td, "px-2 text-xs text-muted-foreground")}>

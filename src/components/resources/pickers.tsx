@@ -2,7 +2,7 @@
 
 import { Check, ChevronDown } from "lucide-react";
 import { cn } from "cn";
-import { PriorityIcon, StatusIcon } from "@/components/shared/icons";
+import { PriorityIcon, StateIcon } from "@/components/shared/icons";
 import { UserAvatar } from "@/components/shared/user-avatar";
 import {
   DropdownMenu,
@@ -12,41 +12,39 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { PRIORITIES, type Priority, type Role, type Status, type User, type WorkflowStage } from "@/db/schema";
-import { PRIORITY_META } from "@/lib/constants";
+import { ENTITY_STATES, PRIORITIES, type EntityState, type Priority, type Role, type User } from "@/db/schema";
+import { CHALLENGE_STATE_META, PRIORITY_META } from "@/lib/constants";
+import { canEditChallengeDisplayState, type ChallengeDisplayState } from "@/lib/domain/challenge-state";
 
 const triggerBase =
   "inline-flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[13px] outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50 data-[state=open]:bg-accent disabled:pointer-events-none";
 
-export function StatusPicker({
+export function StatePicker({
   value,
-  statuses,
   onChange,
   disabled,
   compact,
   className,
 }: {
-  value: string;
-  statuses: Status[];
-  onChange: (statusId: string) => void;
+  value: ChallengeDisplayState;
+  onChange: (state: EntityState) => void;
   disabled?: boolean;
   compact?: boolean;
   className?: string;
 }) {
-  const current = statuses.find((s) => s.id === value);
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger className={cn(triggerBase, className)} disabled={disabled} aria-label="Cambiar estado">
-        {current && <StatusIcon category={current.category} color={current.color} />}
-        {!compact && <span className="truncate">{current?.name ?? "—"}</span>}
+      <DropdownMenuTrigger className={cn(triggerBase, className)} disabled={disabled || !canEditChallengeDisplayState(value)} aria-label="Estado de visualización">
+        <StateIcon state={value} />
+        {!compact && <span className="truncate">{CHALLENGE_STATE_META[value].label}</span>}
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-52" align="start">
         <DropdownMenuLabel className="text-xs text-muted-foreground">Estado</DropdownMenuLabel>
-        {statuses.map((s) => (
-          <DropdownMenuItem key={s.id} onSelect={() => s.id !== value && onChange(s.id)}>
-            <StatusIcon category={s.category} color={s.color} />
-            <span className="flex-1">{s.name}</span>
-            {s.id === value && <Check className="size-3.5" />}
+        {ENTITY_STATES.map((s) => (
+          <DropdownMenuItem key={s} onSelect={() => s !== value && onChange(s)}>
+            <StateIcon state={s} />
+            <span className="flex-1">{CHALLENGE_STATE_META[s].label}</span>
+            {s === value && <Check className="size-3.5" />}
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>
@@ -107,7 +105,7 @@ export function UserPicker({
   placeholder?: string;
 }) {
   const current = users.find((u) => u.id === value);
-  const eligible = users.filter((u) => u.active && u.access !== "viewer");
+  const eligible = users.filter((u) => u.active);
   const primary = role ? eligible.filter((u) => u.roleId === role.id) : eligible;
   const others = role ? eligible.filter((u) => u.roleId !== role.id) : [];
   return (
@@ -155,51 +153,6 @@ export function UserPicker({
   );
 }
 
-export function StagePicker({
-  value,
-  stages,
-  onChange,
-  disabled,
-  className,
-}: {
-  value: string | null;
-  stages: Pick<WorkflowStage, "id" | "name" | "color">[];
-  onChange: (stageId: string) => void;
-  disabled?: boolean;
-  className?: string;
-}) {
-  const index = stages.findIndex((s) => s.id === value);
-  const current = stages[index];
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger className={cn(triggerBase, "gap-2", className)} disabled={disabled} aria-label="Cambiar etapa">
-        {current ? (
-          <>
-            <span className="inline-block size-2 shrink-0 rounded-sm" style={{ backgroundColor: current.color }} />
-            <span className="truncate">{current.name}</span>
-            <span className="shrink-0 text-[11px] text-muted-foreground tabular">
-              {index + 1}/{stages.length}
-            </span>
-          </>
-        ) : (
-          <span className="text-muted-foreground">—</span>
-        )}
-      </DropdownMenuTrigger>
-      <DropdownMenuContent className="w-60" align="start">
-        <DropdownMenuLabel className="text-xs text-muted-foreground">Mover a etapa</DropdownMenuLabel>
-        {stages.map((s, i) => (
-          <DropdownMenuItem key={s.id} onSelect={() => s.id !== value && onChange(s.id)}>
-            <span className="w-4 text-right text-[11px] text-muted-foreground tabular">{i + 1}</span>
-            <span className="inline-block size-2 rounded-sm" style={{ backgroundColor: s.color }} />
-            <span className="flex-1">{s.name}</span>
-            {s.id === value && <Check className="size-3.5" />}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
 /** Selector compacto genérico basado en menú (programa, tipo, flujo…). */
 export function OptionPicker({
   value,
@@ -223,7 +176,7 @@ export function OptionPicker({
   const current = options.find((o) => o.value === value);
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger className={cn(triggerBase, className)} disabled={disabled}>
+      <DropdownMenuTrigger className={cn(triggerBase, className)} disabled={disabled} aria-label={label}>
         {current?.icon}
         <span className={cn("truncate", !current && "text-muted-foreground")}>{current?.label ?? placeholder}</span>
         <ChevronDown className="size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-50" />
@@ -245,6 +198,49 @@ export function OptionPicker({
             <span className="flex-1 truncate">{o.label}</span>
             {o.hint && <span className="text-[11px] text-muted-foreground">{o.hint}</span>}
             {o.value === value && <Check className="size-3.5" />}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** Selector de múltiples opciones (p. ej. idiomas). */
+export function MultiOptionPicker({
+  value,
+  options,
+  onChange,
+  disabled,
+  label,
+  placeholder = "—",
+  className,
+}: {
+  value: string[];
+  options: { value: string; label: string }[];
+  onChange: (value: string[]) => void;
+  disabled?: boolean;
+  label?: string;
+  placeholder?: string;
+  className?: string;
+}) {
+  const selected = options.filter((o) => value.includes(o.value));
+  const toggle = (v: string) => {
+    onChange(value.includes(v) ? value.filter((x) => x !== v) : [...value, v]);
+  };
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger className={cn(triggerBase, className)} disabled={disabled}>
+        <span className={cn("truncate", !selected.length && "text-muted-foreground")}>
+          {selected.length ? selected.map((o) => o.label).join(", ") : placeholder}
+        </span>
+        <ChevronDown className="size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-50" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent className="max-h-80 w-56" align="start">
+        {label && <DropdownMenuLabel className="text-xs text-muted-foreground">{label}</DropdownMenuLabel>}
+        {options.map((o) => (
+          <DropdownMenuItem key={o.value} onSelect={(e) => { e.preventDefault(); toggle(o.value); }}>
+            <span className="flex-1 truncate">{o.label}</span>
+            {value.includes(o.value) && <Check className="size-3.5" />}
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>

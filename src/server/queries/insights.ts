@@ -3,114 +3,123 @@ import { and, desc, eq, gte, inArray, like, or, type SQL } from "drizzle-orm";
 import { cache } from "react";
 import { db } from "@/db";
 import { activities } from "@/db/schema";
-import { CLOSED_CATEGORIES } from "@/lib/constants";
-import { computeAlerts } from "@/lib/domain/alerts";
+import { computeMilestones } from "@/lib/domain/challenge-pipeline";
+import { challengeAssignees, isInProduction } from "@/lib/domain/challenge-state";
 import { addDaysISO, daysBetween } from "@/lib/domain/dates";
 import { distributeWorkload, nextWeeks, weekStartOf } from "@/lib/domain/workload";
 import { requestToday } from "../request";
-import { getSettings } from "../services/settings";
 import { getLookups } from "./lookups";
-import { getProductionSnapshot, type ResourceRow, type StageSegment } from "./resources";
+import { getProductionSnapshot, type ResourceRow } from "./resources";
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
-const isOpen = (r: Pick<ResourceRow, "statusCategory">) => !CLOSED_CATEGORIES.includes(r.statusCategory);
 
 // ─── Carga del equipo ────────────────────────────────────────────────────────
 
 export const getTeamWorkload = cache(async (weeksCount: number = 8) => {
-  const [{ rows, stages, today }, lookups] = await Promise.all([getProductionSnapshot(), getLookups()]);
-  const rowById = new Map(rows.map((r) => [r.id, r]));
-  const openTasks = stages.filter(
-    (s) =>
-      (s.state === "pending" || s.state === "in_progress") &&
-      rowById.has(s.resourceId) &&
-      isOpen(rowById.get(s.resourceId)!),
+  const [{ rows, today }, lookups] = await Promise.all([getProductionSnapshot(), getLookups()]);
+  const active = rows.filter((r) => isInProduction(r.productionStatus));
+  const collaborators = lookups.people.filter((person) => person.category !== "client");
+  const collaboratorIds = new Set(collaborators.map(({ id }) => id));
+
+  const assignTasks = active.flatMap((r) => {
+    const assignees = challengeAssignees(r.production, r.assignments);
+    const assigneeIds = [...assignees.users.map((id) => `user:${id}`),
+      ...assignees.people.filter((id) => collaboratorIds.has(id)).map((id) => `person:${id}`)];
+    if (!assigneeIds.length) return [];
+    const plannedStart = r.startDate;
+    const plannedEnd = r.dueDate;
+    const hoursEach = r.estimatedHours / assigneeIds.length;
+    return assigneeIds.map((assigneeId) => ({ resource: r, assigneeId, estimatedHours: hoursEach, plannedStart, plannedEnd }));
+  });
+
+  const distribution = distributeWorkload(
+    assignTasks.map((t) => ({
+      assigneeId: t.assigneeId,
+      plannedStart: t.plannedStart,
+      plannedEnd: t.plannedEnd,
+      estimatedHours: t.estimatedHours,
+    })),
+    today,
   );
-  const distribution = distributeWorkload(openTasks, today);
   const weeks = nextWeeks(today, weeksCount);
   const currentWeek = weeks[0];
+  function weeklyHours(id: string) {
+    const perWeek = distribution.get(id);
+    return weeks.map((week) => ({ week, hours: round1(perWeek?.get(week) ?? 0) }));
+  }
 
   const members = lookups.users
-    .filter((u) => u.active && u.capacityHours > 0)
+    .filter((u) => u.kind === "account" && u.active)
     .map((user) => {
-      const tasks = openTasks.filter((t) => t.assigneeId === user.id);
-      const perWeek = distribution.get(user.id);
+      const id = `user:${user.id}`;
+      const userTasks = assignTasks.filter((t) => t.assigneeId === id);
       return {
         user,
-        weeks: weeks.map((week) => ({ week, hours: round1(perWeek?.get(week) ?? 0) })),
-        currentWeekHours: round1(perWeek?.get(currentWeek) ?? 0),
-        totalHours: round1(tasks.reduce((sum, t) => sum + t.estimatedHours, 0)),
-        inProgress: tasks.filter((t) => t.state === "in_progress").length,
-        pending: tasks.filter((t) => t.state === "pending").length,
-        overdue: tasks.filter((t) => t.plannedEnd && t.plannedEnd < today).length,
-        resourceCount: new Set(tasks.map((t) => t.resourceId)).size,
-        tasks: tasks
-          .map((t) => ({ ...t, resource: rowById.get(t.resourceId)! }))
-          .sort((a, b) =>
-            a.state === b.state
-              ? (a.plannedEnd ?? "9999").localeCompare(b.plannedEnd ?? "9999")
-              : a.state === "in_progress"
-                ? -1
-                : 1,
-          ),
+        weeks: weeklyHours(id),
+        currentWeekHours: round1(distribution.get(id)?.get(currentWeek) ?? 0),
+        totalHours: round1(userTasks.reduce((sum, t) => sum + t.estimatedHours, 0)),
+        overdue: userTasks.filter((t) => t.resource.dueDate && t.resource.dueDate < today).length,
+        resourceCount: new Set(userTasks.map((t) => t.resource.id)).size,
+        resources: userTasks
+          .map((t) => t.resource)
+          .sort((a, b) => (a.dueDate ?? "9999").localeCompare(b.dueDate ?? "9999")),
       };
     });
 
-  const unassigned = openTasks.filter((t) => !t.assigneeId);
-  return { weeks, members, unassignedCount: unassigned.length, today };
+  return { weeks, members, today, collaborators: collaborators.map((person) => ({ person, weeks: weeklyHours(`person:${person.id}`) })) };
 });
 
 export type TeamWorkload = Awaited<ReturnType<typeof getTeamWorkload>>;
 
-// ─── Alertas ─────────────────────────────────────────────────────────────────
-
-export const getAlerts = cache(async () => {
-  const [{ rows, stages, today }, settings, team] = await Promise.all([
-    getProductionSnapshot(),
-    getSettings(),
-    getTeamWorkload(),
-  ]);
-  const rowById = new Map(rows.map((r) => [r.id, r]));
-  return computeAlerts({
-    today,
-    alertDays: settings.alertDays,
-    resources: rows,
-    stages: stages.map((s) => ({
-      resourceId: s.resourceId,
-      name: s.name,
-      state: s.state,
-      assigneeId: s.assigneeId,
-      roleId: s.roleId,
-      plannedEnd: s.plannedEnd,
-      isCurrent: rowById.get(s.resourceId)?.currentStageId === s.stageId,
-    })),
-    users: team.members.map((m) => ({
-      id: m.user.id,
-      name: m.user.name,
-      capacityHours: m.user.capacityHours,
-      currentWeekHours: m.currentWeekHours,
-    })),
-  });
-});
-
 // ─── Dashboard ───────────────────────────────────────────────────────────────
 
-export async function getDashboard() {
-  const [{ rows, stages, today }, lookups, team, alerts] = await Promise.all([
+export async function getDashboard(userId: string) {
+  const [{ rows, today }, lookups, team] = await Promise.all([
     getProductionSnapshot(),
     getLookups(),
     getTeamWorkload(),
-    getAlerts(),
   ]);
-  const open = rows.filter(isOpen);
-  const openIds = new Set(open.map((r) => r.id));
+  const open = rows.filter((r) => r.state !== "archived");
   const in90 = addDaysISO(today, -90);
   const monthStart = `${today.slice(0, 7)}-01`;
-  const weekEnd = addDaysISO(today, 7);
+  const threeDays = addDaysISO(today, 3);
+  const production = rows.filter(({ productionStatus }) => isInProduction(productionStatus)).map((resource) => {
+    const challenge = resource.production;
+    const steps = resource.workflowStages.flatMap(({ steps }) => steps);
+    const start = resource.startDate;
+    const dates = computeMilestones(steps, start, challenge?.overrides);
+    const defaults = computeMilestones(steps, start);
+    const next = dates.findIndex(({ date }) => date !== null && date > today);
+    const current = next >= 0 ? Math.max(0, next - 1) : start ? dates.length - 1 : 0;
+    const deadlines = dates.flatMap(({ date }, index) => date === today ? [steps[index].name] : []);
+    if (resource.dueDate === today && dates.at(-1)?.date !== today) deadlines.push("Entrega del Challenge");
+    return {
+      challenge, resource, deadlines,
+      owner: steps[current]?.owner,
+      nextDate: next >= 0 ? dates[next].date : null,
+      manuallyChanged: dates.some(({ date, manual }, index) => manual && date !== defaults[index].date),
+    };
+  });
 
-  const deliveredRecent = rows.filter(
-    (r) => r.statusCategory === "completed" && r.deliveredAt && r.deliveredAt >= in90,
-  );
+  const assignees = { DI: new Set<string>(), DG: new Set<string>(), QA: new Set<string>() };
+  const owners = { AMZ: 0, NTX: 0, unconfigured: 0 };
+  const roleKeys = new Map(lookups.roles.map(({ id, key }) => [id, key]));
+  for (const { challenge, resource, owner } of production) {
+    owners[owner ?? "unconfigured"]++;
+    if (challenge?.diId) assignees.DI.add(`person:${challenge.diId}`);
+    if (challenge?.dgId) assignees.DG.add(`person:${challenge.dgId}`);
+    if (challenge?.qaId) assignees.QA.add(`person:${challenge.qaId}`);
+    if (challenge?.diUserId) assignees.DI.add(`user:${challenge.diUserId}`);
+    if (challenge?.dgUserId) assignees.DG.add(`user:${challenge.dgUserId}`);
+    if (challenge?.qaUserId) assignees.QA.add(`user:${challenge.qaUserId}`);
+    for (const [roleId, assignee] of Object.entries(resource.assignments)) {
+      const role = roleKeys.get(roleId);
+      if (role === "DI" || role === "DG" || role === "QA") assignees[role].add(`user:${assignee}`);
+    }
+  }
+
+  const deliveries = rows.flatMap((row) => row.deliveredAt ? [{ ...row, deliveredAt: row.deliveredAt }] : []);
+  const deliveredRecent = deliveries.filter((r) => r.deliveredAt >= in90);
   const withDue = deliveredRecent.filter((r) => r.dueDate);
   const onTime = withDue.filter((r) => r.deliveredAt! <= r.dueDate!);
   const cycle = deliveredRecent
@@ -118,52 +127,16 @@ export async function getDashboard() {
     .map((r) => daysBetween(r.startDate!, r.deliveredAt!));
 
   const kpis = {
-    active: open.filter((r) => r.statusCategory !== "backlog").length,
-    backlog: open.filter((r) => r.statusCategory === "backlog").length,
-    inProduction: open.filter((r) => r.statusCategory === "started").length,
-    inReview: open.filter((r) => r.statusCategory === "review").length,
-    blocked: open.filter((r) => r.statusCategory === "blocked").length,
-    overdue: open.filter((r) => r.dueDate && r.dueDate < today).length,
-    dueThisWeek: open.filter((r) => r.dueDate && r.dueDate >= today && r.dueDate <= weekEnd).length,
-    deliveredThisMonth: rows.filter(
-      (r) => r.statusCategory === "completed" && r.deliveredAt && r.deliveredAt >= monthStart,
-    ).length,
+    active: production.filter(({ challenge, resource }) => challengeAssignees(challenge, resource.assignments).users.includes(userId)).length,
+    overdue: production.filter(({ manuallyChanged }) => manuallyChanged).length,
+    dueInThreeDays: production.filter(({ nextDate }) => nextDate && nextDate <= threeDays).length,
+    deliveredThisMonth: deliveries.filter((r) => r.deliveredAt >= monthStart).length,
     onTimeRate: withDue.length ? Math.round((onTime.length / withDue.length) * 100) : null,
     avgCycleDays: cycle.length ? Math.round(cycle.reduce((a, b) => a + b, 0) / cycle.length) : null,
-    openHours: round1(
-      stages
-        .filter((s) => (s.state === "pending" || s.state === "in_progress") && openIds.has(s.resourceId))
-        .reduce((sum, s) => sum + s.estimatedHours, 0),
-    ),
   };
-
-  const byStatus = lookups.statuses.map((status) => ({
-    status,
-    count: rows.filter((r) => r.statusId === status.id).length,
+  const alerts = production.filter(({ deadlines }) => deadlines.length).map(({ resource, deadlines }) => ({
+    id: resource.id, title: resource.title, deadlines,
   }));
-
-  // Cuellos de botella: etapas en curso agrupadas por nombre.
-  const activeStages = stages.filter((s) => s.state === "in_progress" && openIds.has(s.resourceId));
-  const pendingStages = stages.filter((s) => s.state === "pending" && openIds.has(s.resourceId));
-  const stageGroups = new Map<string, { name: string; color: string; items: StageSegment[]; queued: number }>();
-  for (const s of activeStages) {
-    const g = stageGroups.get(s.name) ?? { name: s.name, color: s.color, items: [], queued: 0 };
-    g.items.push(s);
-    stageGroups.set(s.name, g);
-  }
-  const bottlenecks = [...stageGroups.values()]
-    .map((g) => {
-      const ages = g.items.filter((s) => s.startedAt).map((s) => (Date.now() - s.startedAt!.getTime()) / 86_400_000);
-      return {
-        name: g.name,
-        color: g.color,
-        count: g.items.length,
-        overdue: g.items.filter((s) => s.plannedEnd && s.plannedEnd < today).length,
-        avgDays: ages.length ? round1(ages.reduce((a, b) => a + b, 0) / ages.length) : 0,
-        hours: round1(g.items.reduce((sum, s) => sum + s.estimatedHours, 0)),
-      };
-    })
-    .sort((a, b) => b.count - a.count || b.overdue - a.overdue);
 
   // Entregas por semana: 8 semanas pasadas (reales) + 4 futuras (planificadas).
   const weeks = nextWeeks(addDaysISO(today, -7 * 8), 13);
@@ -172,21 +145,22 @@ export async function getDashboard() {
     week,
     isCurrent: week === currentWeek,
     isFuture: week > currentWeek,
-    delivered: rows.filter((r) => r.deliveredAt && weekStartOf(r.deliveredAt) === week).length,
+    delivered: deliveries.filter((r) => weekStartOf(r.deliveredAt) === week).length,
     planned: open.filter((r) => r.dueDate && weekStartOf(r.dueDate) === week).length,
   }));
 
   const programs = lookups.programs
     .filter((p) => p.state !== "archived")
     .map((program) => {
-      const items = rows.filter((r) => r.programId === program.id && r.statusCategory !== "canceled");
+      const items = rows.filter((r) => r.programId === program.id);
+      const delivered = items.filter((r) => r.deliveredAt).length;
       return {
         program,
         client: lookups.clients.find((c) => c.id === program.clientId) ?? null,
         total: items.length,
-        delivered: items.filter((r) => r.statusCategory === "completed").length,
-        overdue: items.filter((r) => isOpen(r) && r.dueDate && r.dueDate < today).length,
-        progress: items.length ? Math.round(items.reduce((sum, r) => sum + r.progress, 0) / items.length) : 0,
+        delivered,
+        overdue: items.filter((r) => r.state !== "archived" && r.dueDate && r.dueDate < today).length,
+        progress: items.length ? Math.round((delivered / items.length) * 100) : 0,
       };
     })
     .filter((p) => p.total > 0)
@@ -206,9 +180,8 @@ export async function getDashboard() {
   return {
     today,
     kpis,
-    byStatus,
-    bottlenecks,
-    queuedStages: pendingStages.length,
+    owners,
+    assignees: { DI: assignees.DI.size, DG: assignees.DG.size, QA: assignees.QA.size },
     throughput,
     team: team.members,
     programs,
@@ -224,24 +197,18 @@ export type DashboardData = Awaited<ReturnType<typeof getDashboard>>;
 // ─── Mi trabajo ──────────────────────────────────────────────────────────────
 
 export async function getMyWork(userId: string) {
-  const { rows, stages, today } = await getProductionSnapshot();
-  const rowById = new Map(rows.map((r) => [r.id, r]));
-  const mine = stages
-    .filter((s) => s.assigneeId === userId && rowById.has(s.resourceId))
-    .map((s) => ({ ...s, resource: rowById.get(s.resourceId)! }));
-  const openMine = mine.filter((s) => isOpen(s.resource));
-  const weekAgo = Date.now() - 7 * 86_400_000;
-  const byEnd = (a: StageSegment, b: StageSegment) =>
-    (a.plannedEnd ?? "9999").localeCompare(b.plannedEnd ?? "9999");
+  const { rows, today } = await getProductionSnapshot();
+  const mine = rows.filter((r) => challengeAssignees(r.production, r.assignments).users.includes(userId));
+  const weekAgo = addDaysISO(today, -7);
 
   return {
     today,
-    inProgress: openMine.filter((s) => s.state === "in_progress").sort(byEnd),
-    upcoming: openMine.filter((s) => s.state === "pending").sort(byEnd),
+    active: mine
+      .filter((r) => isInProduction(r.productionStatus))
+      .sort((a, b) => (a.dueDate ?? "9999").localeCompare(b.dueDate ?? "9999")),
     done: mine
-      .filter((s) => s.state === "done" && s.completedAt && s.completedAt.getTime() >= weekAgo)
-      .sort((a, b) => b.completedAt!.getTime() - a.completedAt!.getTime()),
-    resourcesAsOwner: rows.filter((r) => isOpen(r) && Object.values(r.assignments).includes(userId)),
+      .filter((r) => !isInProduction(r.productionStatus) && (r.deliveredAt ?? r.production?.completedAt ?? "") >= weekAgo)
+      .sort((a, b) => (b.deliveredAt ?? "").localeCompare(a.deliveredAt ?? "")),
   };
 }
 
@@ -252,17 +219,17 @@ export type MyWork = Awaited<ReturnType<typeof getMyWork>>;
 export async function getProgramsOverview() {
   const [{ rows, today }, lookups] = await Promise.all([getProductionSnapshot(), getLookups()]);
   const stats = (items: ResourceRow[]) => {
-    const valid = items.filter((r) => r.statusCategory !== "canceled");
+    const delivered = items.filter((r) => r.deliveredAt).length;
     return {
-      total: valid.length,
-      delivered: valid.filter((r) => r.statusCategory === "completed").length,
-      active: valid.filter((r) => isOpen(r) && r.statusCategory !== "backlog").length,
-      overdue: valid.filter((r) => isOpen(r) && r.dueDate && r.dueDate < today).length,
-      progress: valid.length ? Math.round(valid.reduce((s, r) => s + r.progress, 0) / valid.length) : 0,
-      hours: round1(valid.reduce((s, r) => s + r.estimatedHours, 0)),
+      total: items.length,
+      delivered,
+      active: items.filter((r) => r.state === "active").length,
+      overdue: items.filter((r) => r.state !== "archived" && r.dueDate && r.dueDate < today).length,
+      progress: items.length ? Math.round((delivered / items.length) * 100) : 0,
+      hours: round1(items.reduce((s, r) => s + r.estimatedHours, 0)),
       nextDue:
-        valid
-          .filter((r) => isOpen(r) && r.dueDate && r.dueDate >= today)
+        items
+          .filter((r) => r.state !== "archived" && r.dueDate && r.dueDate >= today)
           .map((r) => r.dueDate!)
           .sort()[0] ?? null,
     };
@@ -276,6 +243,7 @@ export async function getProgramsOverview() {
         .filter((p) => p.clientId === client.id)
         .map((program) => ({
           program,
+          challengeCount: rows.filter((r) => r.programId === program.id).length,
           stats: stats(rows.filter((r) => r.programId === program.id)),
           projects: lookups.projects
             .filter((pj) => pj.programId === program.id)
@@ -295,7 +263,7 @@ export async function getProgramDetail(programId: string) {
     program,
     client: lookups.clients.find((c) => c.id === program.clientId) ?? null,
     projects: lookups.projects.filter((p) => p.programId === programId),
-    rows: items,
+    rows: items.sort((a, b) => (a.journeyOrder ?? Infinity) - (b.journeyOrder ?? Infinity)),
   };
 }
 

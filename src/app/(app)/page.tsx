@@ -11,18 +11,17 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import type { Metadata } from "next";
+import { getISOWeek } from "date-fns";
 import Link from "next/link";
 import { Suspense } from "react";
 import { BarList, LoadLabel, LoadMeter, StatTile, ThroughputChart } from "@/components/charts/charts";
 import { PageBody, PageHeader } from "@/components/layout/page-header";
-import { NewResourceButton } from "@/components/resources/new-resource-button";
 import { ActivityFeed } from "@/components/shared/activity-feed";
-import { StatusIcon } from "@/components/shared/icons";
+import { StateIcon } from "@/components/shared/icons";
 import { ColorDot, DueDate, ProgressBar, SectionCard } from "@/components/shared/misc";
 import { AvatarStack, UserAvatar } from "@/components/shared/user-avatar";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ALERT_META } from "@/lib/domain/alerts";
-import { formatDate } from "@/lib/domain/dates";
+import { formatDate, fromISODate } from "@/lib/domain/dates";
 import { getCurrentUser } from "@/server/auth";
 import { getDashboard } from "@/server/queries/insights";
 import { getLookups } from "@/server/queries/lookups";
@@ -33,7 +32,6 @@ export default function DashboardPage() {
   return (
     <>
       <PageHeader title="Dashboard" icon={LayoutDashboard}>
-        <NewResourceButton />
       </PageHeader>
       <PageBody>
         <Suspense fallback={<DashboardSkeleton />}>
@@ -45,17 +43,11 @@ export default function DashboardPage() {
 }
 
 async function Dashboard() {
-  const [d, lookups, user] = await Promise.all([getDashboard(), getLookups(), getCurrentUser()]);
+  const user = await getCurrentUser();
+  const [d, lookups] = await Promise.all([getDashboard(user.id), getLookups()]);
   const k = d.kpis;
   const userList = lookups.users.map((u) => ({ id: u.id, name: u.name, color: u.color }));
   const roleById = new Map(lookups.roles.map((r) => [r.id, r]));
-  const statusById = new Map(lookups.statuses.map((s) => [s.id, s]));
-  const activeTotal = d.byStatus.reduce((s, x) => s + x.count, 0);
-  const highAlerts = d.alerts.filter((a) => a.severity === "high");
-  // Un recurso puede tener varias alertas: en el resumen mostramos la más grave de cada uno.
-  const topRisks = d.alerts.filter(
-    (a, i) => !a.resourceId || d.alerts.findIndex((x) => x.resourceId === a.resourceId) === i,
-  );
 
   return (
     <div className="mx-auto grid max-w-[1400px] gap-4 p-6">
@@ -69,32 +61,28 @@ async function Dashboard() {
       {/* KPIs */}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <StatTile
-          label="Recursos activos"
+          label="Challenges activos"
           icon={<Layers className="size-3.5" />}
           value={k.active}
-          hint={`${k.backlog} en backlog · ${Math.round(k.openHours)} h pendientes`}
-          href="/recursos?cerrados=ocultar"
+          hint="Asignados a ti"
         />
         <StatTile
-          label="En producción"
+          label="Bloqueados"
           icon={<Clock3 className="size-3.5" />}
-          value={k.inProduction}
-          hint={`${k.inReview} en revisión · ${k.blocked} bloqueados`}
-          href="/recursos?vista=kanban&cerrados=ocultar"
+          value="—"
+          hint="Cálculo pendiente"
         />
         <StatTile
           label="Retrasados"
           icon={<AlertTriangle className="size-3.5 text-viz-critical" />}
           value={k.overdue}
-          hint="Deadline vencido sin entregar"
-          href="/recursos?plazo=vencidos"
+          hint="Con fechas ajustadas manualmente"
         />
         <StatTile
-          label="Vencen en 7 días"
+          label="Vencen en 3 días"
           icon={<CalendarClock className="size-3.5" />}
-          value={k.dueThisWeek}
-          hint="Deadlines próximos"
-          href="/recursos?plazo=semana"
+          value={k.dueInThreeDays}
+          hint="Próxima transición de etapa"
         />
         <StatTile
           label="Entregados este mes"
@@ -110,91 +98,35 @@ async function Dashboard() {
         />
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        <SectionCard title="Pipeline por estado" description={`${activeTotal} recursos en total`}>
-          <BarList
-            items={d.byStatus.map(({ status, count }) => ({
-              key: status.id,
-              label: (
-                <>
-                  <StatusIcon category={status.category} color={status.color} />
-                  <span className="truncate">{status.name}</span>
-                </>
-              ),
-              value: count,
-              href: `/recursos?estado=${status.id}`,
-              tooltip: `${count} recursos · ${activeTotal ? Math.round((count / activeTotal) * 100) : 0}% del total`,
-            }))}
-          />
+      <div className="grid gap-4 lg:grid-cols-2">
+        <SectionCard title="Pipeline por estado">
+          <div className="grid gap-4">
+            <div>
+              <h3 className="mb-1 text-xs font-medium text-muted-foreground">Challenges en producción por responsable de etapa</h3>
+              <BarList items={[
+                { key: "client", label: "Cliente", value: d.owners.AMZ },
+                { key: "netex", label: "Netex", value: d.owners.NTX },
+                ...(d.owners.unconfigured ? [{ key: "unconfigured", label: "Flujo sin configurar", value: d.owners.unconfigured }] : []),
+              ]} />
+            </div>
+            <div className="border-t pt-3">
+              <h3 className="mb-1 text-xs font-medium text-muted-foreground">Personas asignadas a producciones activas</h3>
+              <BarList items={Object.entries(d.assignees).map(([key, value]) => ({ key, label: key, value }))} />
+            </div>
+          </div>
         </SectionCard>
 
-        <SectionCard
-          title="Cuellos de botella"
-          description="Recursos en curso por etapa · antigüedad media y retrasos"
-        >
-          <BarList
-            emptyText="No hay etapas en curso"
-            items={d.bottlenecks.map((b) => ({
-              key: b.name,
-              label: (
-                <>
-                  <span className="size-2 shrink-0 rounded-sm" style={{ backgroundColor: b.color }} />
-                  <span className="truncate">{b.name}</span>
-                </>
-              ),
-              value: b.count,
-              meta: (
-                <span className="inline-flex items-center gap-1.5 tabular">
-                  {b.avgDays} d
-                  {b.overdue > 0 && (
-                    <span className="inline-flex items-center gap-0.5 text-foreground">
-                      <TriangleAlert className="size-3 text-viz-critical" />
-                      {b.overdue}
-                    </span>
-                  )}
-                </span>
-              ),
-              tooltip: (
-                <span>
-                  {b.count} en curso · {b.avgDays} días de media en la etapa · {b.overdue} retrasadas · {b.hours} h
-                </span>
-              ),
-            }))}
-          />
-          <p className="mt-3 text-[11px] text-muted-foreground">{d.queuedStages} tareas de etapa pendientes en cola.</p>
-        </SectionCard>
-
-        <SectionCard
-          title="Riesgos"
-          description={`${highAlerts.length} críticos · ${d.alerts.length} alertas en total`}
-          action={
-            <Link href="/alertas" className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
-              Ver todas <ArrowRight className="size-3" />
-            </Link>
-          }
-          bodyClassName="p-2"
-        >
-          <ul className="grid grid-cols-1">
-            {topRisks.slice(0, 7).map((a) => (
-              <li key={a.id}>
-                <Link
-                  href={a.resourceId ? `/recursos/${a.resourceId}` : "/equipo"}
-                  className="flex items-start gap-2 rounded-md px-2 py-1.5 hover:bg-subtle"
-                >
-                  <TriangleAlert
-                    className={a.severity === "high" ? "mt-0.5 size-3.5 shrink-0 text-viz-critical" : "mt-0.5 size-3.5 shrink-0 text-viz-warning"}
-                  />
-                  <span className="min-w-0">
-                    <span className="block truncate text-[13px]">{a.title}</span>
-                    <span className="block text-[11px] text-muted-foreground">
-                      {ALERT_META[a.kind].label} · {a.detail}
-                    </span>
-                  </span>
+        <SectionCard title="Alertas" description="Deadlines para revisar hoy" bodyClassName="p-0">
+          {d.alerts.length ? <ul className="max-h-64 divide-y overflow-y-auto">
+            {d.alerts.map(({ id, title, deadlines }) => (
+              <li key={id}>
+                <Link href={`/recursos/${id}`} className="block px-3 py-2 text-xs hover:bg-subtle">
+                  <span className="font-medium">{title}</span>
+                  <span className="mt-0.5 block text-muted-foreground">{deadlines.join(" · ")}</span>
                 </Link>
               </li>
             ))}
-            {d.alerts.length === 0 && <li className="p-4 text-center text-sm text-muted-foreground">Sin riesgos detectados 🎉</li>}
-          </ul>
+          </ul> : <p className="px-3 py-4 text-center text-xs text-muted-foreground">Sin deadlines para revisar hoy.</p>}
         </SectionCard>
       </div>
 
@@ -202,10 +134,10 @@ async function Dashboard() {
         <SectionCard
           title="Entregas por semana"
           description="8 semanas de entregas reales y 4 de deadlines planificados"
-          className="lg:col-span-2"
+          className="min-w-0 lg:col-span-2"
         >
           <ThroughputChart
-            data={d.throughput.map((t) => ({ ...t, label: formatDate(t.week, "d MMM") }))}
+            data={d.throughput.map((t) => ({ ...t, label: formatDate(t.week, "d MMM"), isoWeek: getISOWeek(fromISODate(t.week)) }))}
           />
         </SectionCard>
 
@@ -246,7 +178,7 @@ async function Dashboard() {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-3">
-        <SectionCard title="Progreso por programa" description="Avance medio de las etapas de sus recursos">
+        <SectionCard title="Progreso por programa" description="Avance medio de las etapas de sus challenges">
           <ul className="grid gap-3">
             {d.programs.map((p) => (
               <li key={p.program.id}>
@@ -259,7 +191,7 @@ async function Dashboard() {
                   </div>
                   <ProgressBar value={p.progress} />
                   <div className="flex gap-3 text-[11px] text-muted-foreground">
-                    <span>{p.client?.name}</span>
+                    <span>{p.client && `${p.client.name} (${p.client.code})`}</span>
                     <span className="tabular">
                       {p.delivered}/{p.total} entregados
                     </span>
@@ -278,11 +210,10 @@ async function Dashboard() {
         <SectionCard title="Próximos deadlines" bodyClassName="p-2">
           <ul className="grid grid-cols-1">
             {[...d.overdueList.slice(0, 3), ...d.upcoming].slice(0, 9).map((r) => {
-              const status = statusById.get(r.statusId);
               return (
                 <li key={r.id}>
                   <Link href={`/recursos/${r.id}`} className="flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-subtle">
-                    {status && <StatusIcon category={status.category} color={status.color} />}
+                    <StateIcon state={r.state} />
                     <span className="w-24 shrink-0 truncate font-mono text-[11px] text-muted-foreground">{r.code}</span>
                     <span className="min-w-0 flex-1 truncate text-[13px]">{r.title}</span>
                     <AvatarStack users={lookups.roles.map((role) => lookups.users.find((u) => u.id === r.assignments[role.id]))} size="xs" />
@@ -307,7 +238,7 @@ async function Dashboard() {
       </div>
 
       <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-        <Gauge className="size-3" /> Los indicadores se calculan en tiempo real a partir de los recursos, sus etapas y la capacidad declarada de cada persona.
+        <Gauge className="size-3" /> Los indicadores se calculan en tiempo real a partir de los challenges y la capacidad declarada de cada persona.
       </p>
     </div>
   );

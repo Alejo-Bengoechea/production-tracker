@@ -1,12 +1,9 @@
-import type {
-  AccessLevel,
-  EntityState,
-  Priority,
-  StageState,
-  StatusCategory,
-} from "@/db/schema";
+import type { AccessLevel, EntityState, PeopleCategory, Priority } from "@/db/schema";
+import type { ChallengeDisplayState } from "@/lib/domain/challenge-state";
 
 export const APP_NAME = "LearnOps";
+export const CHALLENGE_VERSION_PATTERN = "[1-9][0-9]{0,19}";
+export const CHALLENGE_VERSION_RE = new RegExp(`^${CHALLENGE_VERSION_PATTERN}$`);
 
 export const PRIORITY_META: Record<Priority, { label: string; color: string; rank: number }> = {
   urgent: { label: "Urgente", color: "#ef4444", rank: 0 },
@@ -16,37 +13,30 @@ export const PRIORITY_META: Record<Priority, { label: string; color: string; ran
   none: { label: "Sin prioridad", color: "#a1a1aa", rank: 4 },
 };
 
-export const STATUS_CATEGORY_META: Record<StatusCategory, { label: string; description: string }> = {
-  backlog: { label: "Backlog", description: "Solicitado, aún sin planificar" },
-  unstarted: { label: "Por iniciar", description: "Planificado, sin comenzar" },
-  started: { label: "En curso", description: "En producción" },
-  review: { label: "En revisión", description: "Revisión interna o del cliente" },
-  blocked: { label: "Bloqueado", description: "Detenido por un impedimento" },
-  completed: { label: "Completado", description: "Entregado al cliente" },
-  canceled: { label: "Cancelado", description: "Descartado" },
-};
-
-/** Categorías que cuentan como trabajo cerrado. */
-export const CLOSED_CATEGORIES: StatusCategory[] = ["completed", "canceled"];
-export const ACTIVE_CATEGORIES: StatusCategory[] = ["unstarted", "started", "review", "blocked"];
-
-export const STAGE_STATE_META: Record<StageState, { label: string; color: string }> = {
-  pending: { label: "Pendiente", color: "#a1a1aa" },
-  in_progress: { label: "En curso", color: "#3b82f6" },
-  done: { label: "Completada", color: "#22c55e" },
-  skipped: { label: "Omitida", color: "#d4d4d8" },
-};
-
 export const ACCESS_META: Record<AccessLevel, { label: string; description: string }> = {
-  admin: { label: "Administrador", description: "Acceso total, incluida la configuración" },
-  editor: { label: "Editor", description: "Crea y edita recursos, programas y comentarios" },
-  viewer: { label: "Lector", description: "Solo consulta" },
+  superadmin: { label: "Superadmin", description: "Acceso completo y gestión de superadministradores" },
+  admin: { label: "Admin", description: "Gestiona la configuración y los usuarios de acceso inferior" },
+  manager: { label: "Manager", description: "Crea y edita challenges, programas y comentarios" },
+  member: { label: "Member", description: "Consulta y comenta en los challenges" },
+  viewer: { label: "Viewer", description: "Consulta y acciones de cuenta personal" },
+};
+
+export const PEOPLE_CATEGORY_META: Record<PeopleCategory, { label: string }> = {
+  DI: { label: "Diseño instruccional" },
+  DG: { label: "Diseño gráfico" },
+  QA: { label: "Control de calidad" },
+  client: { label: "Cliente" },
 };
 
 export const ENTITY_STATE_META: Record<EntityState, { label: string; color: string }> = {
   active: { label: "Activo", color: "#22c55e" },
-  paused: { label: "En pausa", color: "#eab308" },
+  inactive: { label: "Inactivo", color: "#ef4444" },
   archived: { label: "Archivado", color: "#a1a1aa" },
+};
+
+export const CHALLENGE_STATE_META: Record<ChallengeDisplayState, { label: string; color: string }> = {
+  ...ENTITY_STATE_META,
+  in_production: { label: "En producción", color: "#3b82f6" },
 };
 
 export const LANGUAGES: { value: string; label: string }[] = [
@@ -91,9 +81,9 @@ export const RESOURCE_TYPE_ICONS = [
 ] as const;
 
 export const VIEWS = [
+  { value: "tracker", label: "Tracker" },
   { value: "tabla", label: "Tabla" },
-  { value: "kanban", label: "Kanban" },
   { value: "calendario", label: "Calendario" },
-  { value: "cronograma", label: "Cronograma" },
+  { value: "cronograma", label: "Gantt" },
 ] as const;
 export type ViewKey = (typeof VIEWS)[number]["value"];

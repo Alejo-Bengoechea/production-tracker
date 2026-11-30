@@ -1,6 +1,6 @@
 "use client";
 
-import { BadgeCheck, CircleDot, GitBranch, Library, SlidersHorizontal, Users } from "lucide-react";
+import { BadgeCheck, Building2, Contact, FolderKanban, GitBranch, Shapes, SlidersHorizontal, Users } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "cn";
@@ -8,10 +8,12 @@ import { cn } from "cn";
 const ITEMS = [
   { href: "/configuracion", label: "General y codificación", icon: SlidersHorizontal },
   { href: "/configuracion/usuarios", label: "Usuarios", icon: Users },
+  { href: "/configuracion/personas", label: "Personas asignables", icon: Contact },
   { href: "/configuracion/roles", label: "Roles", icon: BadgeCheck },
-  { href: "/configuracion/estados", label: "Estados", icon: CircleDot },
   { href: "/configuracion/flujos", label: "Flujos de producción", icon: GitBranch },
-  { href: "/configuracion/catalogo", label: "Tipos y clientes", icon: Library },
+  { href: "/configuracion/tipos", label: "Tipos de challenge", icon: Shapes },
+  { href: "/configuracion/clientes", label: "Clientes", icon: Building2 },
+  { href: "/configuracion/proyectos-workspace", label: "Proyectos Workspace", icon: FolderKanban },
 ];
 
 export function SettingsNav() {

@@ -6,10 +6,10 @@ const FIELD_LABELS: Record<string, string> = {
   description: "la descripción",
   type: "el tipo",
   program: "el programa",
-  project: "el proyecto",
+  project: "el journey",
   status: "el estado",
   priority: "la prioridad",
-  language: "el idioma",
+  languages: "los idiomas",
   duration: "la duración",
   hours: "las horas estimadas",
   requestedAt: "la fecha de solicitud",
@@ -26,14 +26,29 @@ const FIELD_LABELS: Record<string, string> = {
 
 const ENTITY_NOUNS: Record<string, string> = {
   program: "el programa",
-  project: "el proyecto",
+  project: "el journey",
   client: "el cliente",
   user: "el usuario",
   role: "el rol",
   status: "el estado",
   workflow: "el flujo",
-  type: "el tipo de recurso",
+  type: "el tipo de challenge",
   settings: "los ajustes generales",
+  challenge: "el challenge",
+};
+
+const CHALLENGE_FIELDS: Record<string, string> = {
+  name: "el nombre",
+  program: "el programa",
+  project: "el journey",
+  status: "el status",
+  startDate: "la fecha inicial",
+  release: "la semana de release",
+  distributed: "«distributed»",
+  DI: "el DI",
+  PM: "el PM",
+  DG: "el DG",
+  QA: "el QA",
 };
 
 const VERBS: Record<string, string> = { created: "creó", updated: "actualizó", deleted: "eliminó" };
@@ -57,6 +72,21 @@ export function describeActivity(a: Pick<Activity, "action" | "field" | "fromVal
   text: string;
   tone: ActivityTone;
 } {
+  if (a.entityType === "challenge" && a.action === "tracker_added") {
+    return { text: `agregó el challenge «${a.entityLabel}» al tracker`, tone: "default" };
+  }
+  if (a.entityType === "challenge" && a.action === "tracker_removed") {
+    return { text: `quitó el challenge «${a.entityLabel}» del tracker`, tone: "default" };
+  }
+  if (a.entityType === "challenge" && a.action === "updated" && a.field) {
+    const label = a.field.startsWith("milestone:")
+      ? `la fecha de «${a.field.slice(10)}»`
+      : (CHALLENGE_FIELDS[a.field] ?? a.field);
+    return {
+      text: `cambió ${label} de «${a.entityLabel}» de ${value(a.fromValue)} a ${value(a.toValue)}`,
+      tone: a.field === "status" ? "status" : "default",
+    };
+  }
   if (a.entityType !== "resource") {
     const noun = ENTITY_NOUNS[a.entityType] ?? a.entityType;
     return {
@@ -66,11 +96,11 @@ export function describeActivity(a: Pick<Activity, "action" | "field" | "fromVal
   }
   switch (a.action) {
     case "created":
-      return { text: "creó el recurso", tone: "default" };
+      return { text: "creó el challenge", tone: "default" };
     case "duplicated":
-      return { text: "creó el recurso como copia de otro", tone: "default" };
+      return { text: "creó el challenge como copia de otro", tone: "default" };
     case "deleted":
-      return { text: `eliminó el recurso «${a.fromValue ?? a.entityLabel}»`, tone: "danger" };
+      return { text: `eliminó el challenge «${a.fromValue ?? a.entityLabel}»`, tone: "danger" };
     case "commented":
       return { text: `comentó: «${a.toValue ?? ""}»`, tone: "comment" };
     case "stage_started":

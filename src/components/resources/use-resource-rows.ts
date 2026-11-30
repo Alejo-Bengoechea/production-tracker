@@ -2,18 +2,19 @@
 
 import { startTransition, useOptimistic } from "react";
 import { toast } from "sonner";
-import type { Priority } from "@/db/schema";
+import { TECHNICAL_ROLES, type TechnicalRole } from "@/lib/domain/production-roles";
+import type { ChallengeStatus, EntityState, Priority } from "@/db/schema";
+import { displayStateAfterStatusChange } from "@/lib/domain/challenge-state";
 import {
   bulkUpdateAction,
   deleteResourcesAction,
-  moveToStageAction,
   setAssignmentAction,
   updateResourceAction,
   type ResourcePatchValues,
 } from "@/server/actions/resources";
 import type { ActionResult } from "@/server/actions/run";
-import type { Lookups } from "@/server/queries/lookups";
 import type { ResourceRow } from "@/server/queries/resources";
+import { updateChallengeAction } from "@/server/actions/challenges";
 
 type Action =
   | { type: "patch"; ids: string[]; patch: Partial<ResourceRow> }
@@ -41,7 +42,7 @@ function reducer(rows: ResourceRow[], action: Action): ResourceRow[] {
  * Filas de recursos con mutaciones optimistas: la UI cambia en el mismo frame y
  * el servidor confirma (o revierte con un aviso) al terminar la Server Action.
  */
-export function useResourceRows(rows: ResourceRow[], lookups: Lookups) {
+export function useResourceRows(rows: ResourceRow[]) {
   const [optimisticRows, apply] = useOptimistic(rows, reducer);
 
   function mutate(action: Action, call: () => Promise<ActionResult<unknown>>, success?: string) {
@@ -53,55 +54,56 @@ export function useResourceRows(rows: ResourceRow[], lookups: Lookups) {
     });
   }
 
-  function statusPatch(statusId: string): Partial<ResourceRow> {
-    const status = lookups.statuses.find((s) => s.id === statusId);
-    return {
-      statusId,
-      ...(status ? { statusCategory: status.category } : {}),
-      ...(status?.category === "completed" ? { progress: 100 } : {}),
-    };
-  }
-
   return {
     rows: optimisticRows,
     update(id: string, patch: ResourcePatchValues, optimistic: Partial<ResourceRow> = {}) {
       const local: Partial<ResourceRow> = { ...(patch as Partial<ResourceRow>), ...optimistic };
-      if (patch.statusId) Object.assign(local, statusPatch(patch.statusId));
       mutate({ type: "patch", ids: [id], patch: local }, () => updateResourceAction(id, patch));
     },
-    setStatus(id: string, statusId: string) {
-      mutate({ type: "patch", ids: [id], patch: statusPatch(statusId) }, () => updateResourceAction(id, { statusId }));
+    setState(id: string, state: EntityState) {
+      mutate({ type: "patch", ids: [id], patch: { state } }, () => updateResourceAction(id, { state }));
+    },
+    setProductionStatus(row: ResourceRow, status: ChallengeStatus) {
+      if (!row.production) return;
+      const { id } = row.production;
+      const state = displayStateAfterStatusChange(row.productionStatus, status) ?? row.state;
+      mutate({ type: "patch", ids: [row.id], patch: { productionStatus: status, state } },
+        () => updateChallengeAction(id, { status }));
     },
     setPriority(id: string, priority: Priority) {
       mutate({ type: "patch", ids: [id], patch: { priority } }, () => updateResourceAction(id, { priority }));
     },
-    setStage(id: string, stageId: string) {
-      mutate({ type: "patch", ids: [id], patch: { currentStageId: stageId } }, () => moveToStageAction(id, stageId));
-    },
     assign(id: string, roleId: string, userId: string | null) {
       mutate({ type: "assign", ids: [id], roleId, userId }, () => setAssignmentAction(id, roleId, userId));
     },
+    assignProduction(row: ResourceRow, role: TechnicalRole, assignment: { userId: string | null; personId: string | null }) {
+      if (!row.production) return;
+      const fields = TECHNICAL_ROLES[role];
+      const patch = { [fields.user]: assignment.userId, [fields.person]: assignment.personId };
+      const { id } = row.production;
+      mutate({ type: "patch", ids: [row.id], patch: { production: { ...row.production, ...patch } } },
+        () => updateChallengeAction(id, patch));
+    },
     bulk(ids: string[], patch: ResourcePatchValues) {
       const local: Partial<ResourceRow> = { ...(patch as Partial<ResourceRow>) };
-      if (patch.statusId) Object.assign(local, statusPatch(patch.statusId));
       mutate(
         { type: "patch", ids, patch: local },
         () => bulkUpdateAction(ids, patch),
-        `${ids.length} ${ids.length === 1 ? "recurso actualizado" : "recursos actualizados"}`,
+        `${ids.length} ${ids.length === 1 ? "challenge actualizado" : "challenges actualizados"}`,
       );
     },
     bulkAssign(ids: string[], roleId: string, userId: string | null) {
       mutate(
         { type: "assign", ids, roleId, userId },
         () => bulkUpdateAction(ids, { assign: { roleId, userId } }),
-        `${ids.length} ${ids.length === 1 ? "recurso reasignado" : "recursos reasignados"}`,
+        `${ids.length} ${ids.length === 1 ? "challenge reasignado" : "challenges reasignados"}`,
       );
     },
     remove(ids: string[]) {
       mutate(
         { type: "remove", ids },
         () => deleteResourcesAction(ids),
-        `${ids.length} ${ids.length === 1 ? "recurso eliminado" : "recursos eliminados"}`,
+        `${ids.length} ${ids.length === 1 ? "challenge eliminado" : "challenges eliminados"}`,
       );
     },
   };

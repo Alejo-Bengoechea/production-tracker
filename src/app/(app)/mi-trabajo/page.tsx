@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Clock3, Inbox, ListTodo } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Inbox, ListTodo } from "lucide-react";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { LoadLabel, LoadMeter, StatTile } from "@/components/charts/charts";
@@ -7,7 +7,7 @@ import { SectionCard } from "@/components/shared/misc";
 import { UserAvatar } from "@/components/shared/user-avatar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TaskList } from "@/components/work/task-list";
-import { getCurrentUser, hasAccess } from "@/server/auth";
+import { getCurrentUser } from "@/server/auth";
 import { getMyWork, getTeamWorkload } from "@/server/queries/insights";
 import { getLookups } from "@/server/queries/lookups";
 
@@ -30,8 +30,8 @@ async function MyWorkContent() {
   const user = await getCurrentUser();
   const [work, lookups, team] = await Promise.all([getMyWork(user.id), getLookups(), getTeamWorkload()]);
   const me = team.members.find((m) => m.user.id === user.id);
-  const overdue = [...work.inProgress, ...work.upcoming].filter((t) => t.plannedEnd && t.plannedEnd < work.today).length;
-  const canEdit = hasAccess(user, "editor");
+  const overdue = work.active.filter((r) => r.dueDate && r.dueDate < work.today).length;
+  const openHours = Math.round(work.active.reduce((sum, r) => sum + r.estimatedHours, 0));
   const role = lookups.roles.find((r) => r.id === user.roleId);
 
   return (
@@ -41,16 +41,16 @@ async function MyWorkContent() {
         <div>
           <h2 className="text-lg font-semibold">{user.name}</h2>
           <p className="text-sm text-muted-foreground">
-            {role ? `${role.key} · ${role.name}` : "Sin rol de producción"} · {work.resourcesAsOwner.length} recursos activos a tu cargo
+            {role ? `${role.key} · ${role.name}` : "Sin rol de producción"} · {work.active.length} challenges activos a tu cargo
           </p>
         </div>
       </div>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <StatTile label="En curso" icon={<Clock3 className="size-3.5" />} value={work.inProgress.length} hint="Etapas que estás produciendo" />
-        <StatTile label="Próximas" icon={<ListTodo className="size-3.5" />} value={work.upcoming.length} hint="Etapas pendientes asignadas" />
-        <StatTile label="Retrasadas" icon={<AlertTriangle className="size-3.5 text-viz-critical" />} value={overdue} hint="Fin de etapa ya vencido" />
-        <StatTile label="Completadas (7 días)" icon={<CheckCircle2 className="size-3.5 text-viz-good" />} value={work.done.length} hint="Etapas cerradas por ti" />
+        <StatTile label="Activos" icon={<ListTodo className="size-3.5" />} value={work.active.length} hint="Challenges asignados activos" />
+        <StatTile label="Retrasados" icon={<AlertTriangle className="size-3.5 text-viz-critical" />} value={overdue} hint="Deadline ya vencido" />
+        <StatTile label="Entregados (7 días)" icon={<CheckCircle2 className="size-3.5 text-viz-good" />} value={work.done.length} hint="Challenges entregados por ti" />
+        <StatTile label="Horas abiertas" value={openHours} hint="Carga estimada de tus challenges activos" />
       </div>
 
       {me && (
@@ -66,14 +66,11 @@ async function MyWorkContent() {
         </div>
       )}
 
-      <SectionCard title="En curso" description="Completa una etapa para pasar el recurso a la siguiente" bodyClassName="p-0">
-        <TaskList tasks={work.inProgress} today={work.today} programs={lookups.programs} canEdit={canEdit} emptyText="No tienes etapas en curso." />
+      <SectionCard title="Activos" description="Ordenados por deadline" bodyClassName="p-0">
+        <TaskList resources={work.active} today={work.today} programs={lookups.programs} emptyText="No tienes challenges activos asignados." />
       </SectionCard>
-      <SectionCard title="Próximas" description="Ordenadas por fin de etapa planificado" bodyClassName="p-0">
-        <TaskList tasks={work.upcoming} today={work.today} programs={lookups.programs} canEdit={canEdit} emptyText="No tienes etapas pendientes." />
-      </SectionCard>
-      <SectionCard title="Completadas en los últimos 7 días" bodyClassName="p-0">
-        <TaskList tasks={work.done} today={work.today} programs={lookups.programs} canEdit={false} emptyText="Nada completado esta semana todavía." />
+      <SectionCard title="Entregados en los últimos 7 días" bodyClassName="p-0">
+        <TaskList resources={work.done} today={work.today} programs={lookups.programs} emptyText="Nada entregado esta semana todavía." />
       </SectionCard>
     </div>
   );

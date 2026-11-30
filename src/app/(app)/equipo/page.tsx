@@ -1,4 +1,4 @@
-import { TriangleAlert, Users } from "lucide-react";
+import { Users } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
@@ -11,11 +11,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { TaskList } from "@/components/work/task-list";
 import { cn } from "cn";
 import { firstParam } from "@/lib/filters";
-import { getCurrentUser, hasAccess } from "@/server/auth";
+import { teamRoleLabel } from "@/lib/domain/production-roles";
 import { getTeamWorkload } from "@/server/queries/insights";
 import { getLookups } from "@/server/queries/lookups";
 
 export const metadata: Metadata = { title: "Equipo" };
+const roleFilters = ["Admin", "TM", "PM", "LEC", "GDC", "DI", "DG", "QA"] as const;
 
 export default function TeamPage(props: PageProps<"/equipo">) {
   return (
@@ -32,10 +33,22 @@ export default function TeamPage(props: PageProps<"/equipo">) {
 
 async function TeamContent({ searchParams }: Pick<PageProps<"/equipo">, "searchParams">) {
   const params = await searchParams;
-  const roleFilter = firstParam(params.rol);
-  const [team, lookups, user] = await Promise.all([getTeamWorkload(), getLookups(), getCurrentUser()]);
-  const members = team.members.filter((m) => !roleFilter || m.user.roleId === roleFilter);
-  const roles = lookups.roles.map((r) => ({ id: r.id, key: r.key }));
+  const [team, lookups] = await Promise.all([getTeamWorkload(), getLookups()]);
+  const requestedRole = firstParam(params.rol);
+  const productionRoles = new Map(lookups.roles.map((role) => [role.id, role]));
+  const accountRoles = new Map(lookups.userRoles.map(({ id, name }) => [id, teamRoleLabel(name)]));
+  const personRoles = new Map(lookups.personRoles.map(({ id, name }) => [id, teamRoleLabel(name)]));
+  const roleFilter = productionRoles.get(requestedRole ?? "")?.key ?? requestedRole;
+  const workload = new Map(team.members.map((member) => [member.user.id, member]));
+  const members = lookups.users.filter((user) => user.kind === "account" && (!roleFilter
+    || accountRoles.get(user.userRoleId ?? "") === roleFilter || productionRoles.get(user.roleId ?? "")?.key === roleFilter))
+    .map((user) => workload.get(user.id) ?? {
+      user, weeks: team.weeks.map((week) => ({ week, hours: 0 })),
+      currentWeekHours: 0, totalHours: 0, resourceCount: 0, overdue: 0, resources: [],
+    });
+  const assignable = team.collaborators.map(({ person, weeks }) => ({
+    ...person, weeks, role: personRoles.get(person.personRoleId ?? "") ?? person.category,
+  })).filter(({ role, category }) => !roleFilter || role === roleFilter || category === roleFilter);
   const totalCapacity = members.reduce((s, m) => s + m.user.capacityHours, 0);
   const totalLoad = members.reduce((s, m) => s + m.currentWeekHours, 0);
 
@@ -44,8 +57,8 @@ async function TeamContent({ searchParams }: Pick<PageProps<"/equipo">, "searchP
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-muted-foreground">Rol:</span>
         <RoleChip href="/equipo" active={!roleFilter} label="Todos" />
-        {lookups.roles.map((r) => (
-          <RoleChip key={r.id} href={`/equipo?rol=${r.id}`} active={roleFilter === r.id} label={`${r.key} · ${r.name}`} color={r.color} />
+        {roleFilters.map((role) => (
+          <RoleChip key={role} href={`/equipo?rol=${role}`} active={roleFilter === role} label={role} />
         ))}
         <span className="ml-auto text-xs text-muted-foreground tabular">
           Esta semana: {Math.round(totalLoad)} h asignadas de {totalCapacity} h de capacidad ({totalCapacity ? Math.round((totalLoad / totalCapacity) * 100) : 0}%)
@@ -56,19 +69,15 @@ async function TeamContent({ searchParams }: Pick<PageProps<"/equipo">, "searchP
         title="Mapa de carga"
         description="Horas estimadas de las etapas abiertas, repartidas por días laborables planificados. Las tareas vencidas se imputan a la semana actual."
       >
-        <WorkloadHeatmap members={members} weeks={team.weeks} roles={roles} />
-        {team.unassignedCount > 0 && (
-          <p className="mt-3 flex items-center gap-1.5 text-xs">
-            <TriangleAlert className="size-3.5 text-viz-warning" />
-            Hay {team.unassignedCount} etapas abiertas sin responsable. Revísalas en{" "}
-            <Link href="/alertas?tipo=unassigned" className="underline underline-offset-2">
-              Alertas
-            </Link>
-            .
-          </p>
-        )}
+        <WorkloadHeatmap weeks={team.weeks}
+          members={members.map((member) => ({
+            ...member, role: accountRoles.get(member.user.userRoleId ?? "") ?? productionRoles.get(member.user.roleId ?? "")?.key,
+          }))}
+          collaborators={assignable.map((person) => ({ user: person, weeks: person.weeks, role: person.role }))} />
       </SectionCard>
 
+      <h2 className="text-sm font-semibold">Usuarios de Netex</h2>
+      {!members.length && <p className="text-sm text-muted-foreground">Sin usuarios para este rol.</p>}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {members.map((m) => {
           const role = lookups.roles.find((r) => r.id === m.user.roleId);
@@ -80,7 +89,7 @@ async function TeamContent({ searchParams }: Pick<PageProps<"/equipo">, "searchP
                   <p className="truncate text-sm font-semibold">{m.user.name}</p>
                   <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
                     {role && <ColorDot color={role.color} />}
-                    {role?.name ?? "Sin rol de producción"} · {m.user.capacityHours} h/sem
+                    {accountRoles.get(m.user.userRoleId ?? "") ?? role?.key ?? "Sin rol"} · {m.user.capacityHours} h/sem
                   </p>
                 </div>
                 <LoadLabel value={m.currentWeekHours} capacity={m.user.capacityHours} />
@@ -92,11 +101,10 @@ async function TeamContent({ searchParams }: Pick<PageProps<"/equipo">, "searchP
                     {Math.round(m.currentWeekHours)}/{m.user.capacityHours} h
                   </span>
                 </div>
-                <dl className="grid grid-cols-4 gap-2 text-center">
+                <dl className="grid grid-cols-3 gap-2 text-center">
                   {[
-                    ["En curso", m.inProgress],
-                    ["Pendientes", m.pending],
-                    ["Retrasadas", m.overdue],
+                    ["Asignados", m.resourceCount],
+                    ["Retrasados", m.overdue],
                     ["Horas abiertas", Math.round(m.totalHours)],
                   ].map(([label, value]) => (
                     <div key={label} className="rounded-md bg-subtle py-1.5">
@@ -108,18 +116,17 @@ async function TeamContent({ searchParams }: Pick<PageProps<"/equipo">, "searchP
               </div>
               <div className="border-t">
                 <TaskList
-                  tasks={m.tasks.slice(0, 5)}
+                  resources={m.resources.slice(0, 5)}
                   today={team.today}
                   programs={lookups.programs}
-                  canEdit={hasAccess(user, "editor")}
-                  emptyText="Sin tareas abiertas."
+                  emptyText="Sin challenges activos asignados."
                 />
-                {m.tasks.length > 5 && (
+                {m.resources.length > 5 && (
                   <Link
                     href={`/recursos?responsable=${m.user.id}&cerrados=ocultar`}
                     className="block border-t px-4 py-2 text-center text-xs text-muted-foreground hover:bg-subtle hover:text-foreground"
                   >
-                    Ver los {m.tasks.length} encargos →
+                    Ver los {m.resources.length} encargos →
                   </Link>
                 )}
               </div>
@@ -127,6 +134,15 @@ async function TeamContent({ searchParams }: Pick<PageProps<"/equipo">, "searchP
           );
         })}
       </div>
+      <SectionCard title="Personas asignables">
+        {assignable.length ? <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {assignable.map((person) => <li key={person.id} className="flex min-w-0 items-center gap-2 rounded-md border px-3 py-2">
+            <UserAvatar user={person} size="sm" />
+            <span className="min-w-0 flex-1 truncate text-sm">{person.name}</span>
+            <span className="text-xs text-muted-foreground">{person.role}</span>
+          </li>)}
+        </ul> : <p className="text-sm text-muted-foreground">Sin personas asignables para este rol.</p>}
+      </SectionCard>
     </div>
   );
 }

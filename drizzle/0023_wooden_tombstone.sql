@@ -1,0 +1,1 @@
+ALTER TABLE `person_roles` DROP COLUMN `category`;

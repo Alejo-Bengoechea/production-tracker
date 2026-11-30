@@ -5,7 +5,7 @@ import { EmptyState } from "@/components/shared/misc";
 import { ResourceDetailView } from "@/components/resources/detail/resource-detail";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { getCurrentUser, hasAccess } from "@/server/auth";
+import { getCurrentUser, canWrite } from "@/server/auth";
 import { getLookups } from "@/server/queries/lookups";
 import { getResourceDetail, listResourceOptions } from "@/server/queries/resources";
 import { requestToday } from "@/server/request";
@@ -30,9 +30,9 @@ async function Detail({ params }: Pick<PageProps<"/recursos/[id]">, "params">) {
 
   if (!detail) {
     return (
-      <EmptyState icon={FileQuestion} title="Recurso no encontrado" description="Puede que se haya eliminado o que el enlace no sea correcto.">
+      <EmptyState icon={FileQuestion} title="Challenge no encontrado" description="Puede que se haya eliminado o que el enlace no sea correcto.">
         <Button asChild variant="outline" size="sm">
-          <Link href="/recursos">Volver a recursos</Link>
+          <Link href="/recursos">Volver a challenges</Link>
         </Button>
       </EmptyState>
     );
@@ -44,8 +44,9 @@ async function Detail({ params }: Pick<PageProps<"/recursos/[id]">, "params">) {
       lookups={lookups}
       options={options}
       today={today}
-      canEdit={hasAccess(user, "editor")}
-      currentUser={{ id: user.id, name: user.name, color: user.color, isAdmin: user.access === "admin" }}
+      canEdit={canWrite(user, "manager")}
+      canComment={canWrite(user, "member")}
+      currentUser={{ id: user.id, name: user.name, color: user.color, isAdmin: canWrite(user, "admin") }}
     />
   );
 }

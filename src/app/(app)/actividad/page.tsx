@@ -1,3 +1,4 @@
+import { getCurrentUser } from "@/server/auth";
 import { History } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -36,11 +37,13 @@ export default function ActivityPage(props: PageProps<"/actividad">) {
 }
 
 async function Filters() {
+  await getCurrentUser();
   const lookups = await getLookups();
   return <ActivityFilters users={lookups.users.map((u) => ({ id: u.id, name: u.name, color: u.color }))} />;
 }
 
 async function ActivityList({ searchParams }: Pick<PageProps<"/actividad">, "searchParams">) {
+  await getCurrentUser();
   const params = await searchParams;
   const limit = Math.min(2000, Number(firstParam(params.limite)) || PAGE);
   const days = Number(firstParam(params.dias)) || undefined;

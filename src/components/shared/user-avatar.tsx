@@ -19,7 +19,7 @@ export function UserAvatar({
   className,
   ring,
 }: {
-  user: { name: string; color: string } | null | undefined;
+  user: { id?: string; name: string; color: string; photoVersion?: number } | null | undefined;
   size?: keyof typeof SIZES;
   className?: string;
   ring?: boolean;
@@ -36,18 +36,24 @@ export function UserAvatar({
       />
     );
   }
+  const hasPhoto = !!user.id && !!user.photoVersion;
   return (
     <span
       title={user.name}
       className={cn(
-        "inline-flex shrink-0 select-none items-center justify-center rounded-full font-semibold text-white",
+        "inline-flex shrink-0 select-none items-center justify-center overflow-hidden rounded-full font-semibold text-white",
         ring && "ring-2 ring-background",
         SIZES[size],
         className,
       )}
       style={{ backgroundColor: user.color }}
     >
-      {initials(user.name)}
+      {hasPhoto ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={`/api/avatar/${user.id}?v=${user.photoVersion}`} alt={user.name} className="size-full object-cover" />
+      ) : (
+        initials(user.name)
+      )}
     </span>
   );
 }

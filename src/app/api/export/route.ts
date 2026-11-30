@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
-import { PRIORITY_META } from "@/lib/constants";
+import { CHALLENGE_STATE_META, PRIORITY_META } from "@/lib/constants";
+import { CHALLENGE_STATUS_META } from "@/lib/domain/challenge-pipeline";
 import { parseFilters } from "@/lib/filters";
 import { getCurrentUser } from "@/server/auth";
 import { getLookups } from "@/server/queries/lookups";
@@ -21,9 +22,9 @@ export async function GET(request: NextRequest) {
     "Tipo",
     "Cliente",
     "Programa",
-    "Proyecto",
-    "Estado",
-    "Etapa",
+    "Journey",
+    "Estado de producción",
+    "Estado de visualización",
     "Prioridad",
     ...lookups.roles.map((r) => `Responsable ${r.key}`),
     "Solicitud",
@@ -32,13 +33,9 @@ export async function GET(request: NextRequest) {
     "Entrega",
     "Horas estimadas",
     "Duración (min)",
-    "Idioma",
-    "Progreso (%)",
+    "Idiomas",
     "Etiquetas",
   ];
-
-  const stageName = (workflowId: string, stageId: string | null) =>
-    lookups.workflows.find((w) => w.id === workflowId)?.stages.find((s) => s.id === stageId)?.name ?? "";
 
   const lines = rows.map((r) => [
     r.code,
@@ -48,8 +45,8 @@ export async function GET(request: NextRequest) {
     name(lookups.clients, r.clientId, "name"),
     name(lookups.programs, r.programId, "name"),
     name(lookups.projects, r.projectId, "name"),
-    name(lookups.statuses, r.statusId, "name"),
-    stageName(r.workflowId, r.currentStageId),
+    CHALLENGE_STATUS_META[r.productionStatus].label,
+    CHALLENGE_STATE_META[r.state].label,
     PRIORITY_META[r.priority].label,
     ...lookups.roles.map((role) => name(lookups.users, r.assignments[role.id], "name")),
     r.requestedAt ?? "",
@@ -58,8 +55,7 @@ export async function GET(request: NextRequest) {
     r.deliveredAt ?? "",
     String(r.estimatedHours).replace(".", ","),
     r.durationMinutes ?? "",
-    r.language,
-    r.progress,
+    r.languages.join(", "),
     r.tags.join(", "),
   ]);
 

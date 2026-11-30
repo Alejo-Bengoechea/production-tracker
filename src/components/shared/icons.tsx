@@ -12,8 +12,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "cn";
-import type { Priority, StatusCategory } from "@/db/schema";
-import { PRIORITY_META } from "@/lib/constants";
+import type { Priority } from "@/db/schema";
+import type { ChallengeDisplayState } from "@/lib/domain/challenge-state";
+import { CHALLENGE_STATE_META, PRIORITY_META } from "@/lib/constants";
 
 const TYPE_ICONS: Record<string, LucideIcon> = {
   "monitor-play": MonitorPlay,
@@ -33,65 +34,18 @@ export function TypeIcon({ icon, className }: { icon: string | undefined; classN
   return <Icon className={cn("size-3.5 text-muted-foreground", className)} aria-hidden />;
 }
 
-/** Icono de estado al estilo Linear: el relleno comunica la categoría. */
-export function StatusIcon({
-  category,
-  color,
-  className,
-}: {
-  category: StatusCategory;
-  color: string;
-  className?: string;
-}) {
-  const common = { className: cn("size-3.5 shrink-0", className), viewBox: "0 0 14 14", "aria-hidden": true };
-  switch (category) {
-    case "backlog":
-      return (
-        <svg {...common}>
-          <circle cx="7" cy="7" r="5.5" fill="none" stroke={color} strokeWidth="1.5" strokeDasharray="2 2" />
-        </svg>
-      );
-    case "unstarted":
-      return (
-        <svg {...common}>
-          <circle cx="7" cy="7" r="5.5" fill="none" stroke={color} strokeWidth="1.5" />
-        </svg>
-      );
-    case "started":
-    case "review": {
-      const fraction = category === "started" ? 0.5 : 0.75;
-      const angle = fraction * 2 * Math.PI;
-      const x = 7 + 3.5 * Math.sin(angle);
-      const y = 7 - 3.5 * Math.cos(angle);
-      return (
-        <svg {...common}>
-          <circle cx="7" cy="7" r="5.5" fill="none" stroke={color} strokeWidth="1.5" />
-          <path d={`M7 7 L7 3.5 A3.5 3.5 0 ${fraction > 0.5 ? 1 : 0} 1 ${x} ${y} Z`} fill={color} />
-        </svg>
-      );
-    }
-    case "blocked":
-      return (
-        <svg {...common}>
-          <circle cx="7" cy="7" r="6" fill={color} />
-          <rect x="3.75" y="6.1" width="6.5" height="1.8" rx="0.6" fill="white" />
-        </svg>
-      );
-    case "completed":
-      return (
-        <svg {...common}>
-          <circle cx="7" cy="7" r="6" fill={color} />
-          <path d="M4.3 7.2 6.2 9 9.8 5.2" fill="none" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      );
-    case "canceled":
-      return (
-        <svg {...common}>
-          <circle cx="7" cy="7" r="6" fill={color} />
-          <path d="M5 5l4 4M9 5l-4 4" stroke="white" strokeWidth="1.5" strokeLinecap="round" />
-        </svg>
-      );
-  }
+/** Icono de estado (Activo / Inactivo / Archivado): un punto de color coherente con el resto de la app. */
+export function StateIcon({ state, className }: { state: ChallengeDisplayState; className?: string }) {
+  const meta = CHALLENGE_STATE_META[state];
+  return (
+    <svg
+      className={cn("size-3.5 shrink-0", state === "archived" && "grayscale", className)}
+      viewBox="0 0 14 14"
+      aria-hidden
+    >
+      <circle cx="7" cy="7" r="5.5" fill={meta.color} />
+    </svg>
+  );
 }
 
 /** Icono de prioridad: barras de señal + urgente destacado. */

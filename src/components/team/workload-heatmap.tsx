@@ -8,7 +8,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { formatDate } from "@/lib/domain/dates";
 
 interface Member {
-  user: { id: string; name: string; color: string; capacityHours: number; roleId: string | null };
+  user: { id: string; name: string; color: string; capacityHours?: number };
+  role?: string;
   weeks: { week: string; hours: number }[];
 }
 
@@ -25,12 +26,12 @@ function step(ratio: number) {
 
 export function WorkloadHeatmap({
   members,
+  collaborators,
   weeks,
-  roles,
 }: {
   members: Member[];
+  collaborators: Member[];
   weeks: string[];
-  roles: { id: string; key: string }[];
 }) {
   return (
     <div className="overflow-x-auto">
@@ -45,20 +46,24 @@ export function WorkloadHeatmap({
             ))}
           </tr>
         </thead>
-        <tbody>
-          {members.map((m) => (
+        {[{ label: "Usuarios de Netex", items: members }, { label: "Personas asignables", items: collaborators }].map(({ label, items }) => (
+        <tbody key={label}>
+          <tr><th scope="rowgroup" colSpan={weeks.length + 1} className="rounded bg-subtle px-2 py-1.5 text-left font-semibold">{label}</th></tr>
+          {!items.length && <tr><td colSpan={weeks.length + 1} className="px-2 py-2 text-muted-foreground">Sin personas para este rol.</td></tr>}
+          {items.map((m) => (
             <tr key={m.user.id}>
               <td className="px-2 py-1">
                 <Link href={`/recursos?responsable=${m.user.id}&cerrados=ocultar`} className="flex items-center gap-2 hover:underline">
                   <UserAvatar user={m.user} size="sm" />
                   <span className="truncate text-[13px]">{m.user.name}</span>
                   <span className="text-[10px] font-semibold text-muted-foreground">
-                    {roles.find((r) => r.id === m.user.roleId)?.key}
+                    {m.role}
                   </span>
                 </Link>
               </td>
               {m.weeks.map(({ week, hours }) => {
-                const ratio = m.user.capacityHours ? hours / m.user.capacityHours : 0;
+                const capacity = m.user.capacityHours;
+                const ratio = capacity ? hours / capacity : 0;
                 const s = step(ratio);
                 return (
                   <td key={week} className="p-0">
@@ -78,15 +83,15 @@ export function WorkloadHeatmap({
                                 }
                               : undefined
                           }
-                          aria-label={`${m.user.name}, semana del ${formatDate(week)}: ${hours} de ${m.user.capacityHours} horas`}
+                          aria-label={`${m.user.name}, semana del ${formatDate(week)}: ${hours} horas asignadas${capacity ? ` de ${capacity} horas` : ""}`}
                         >
-                          {hours > 0 ? Math.round(hours) : "·"}
+                          {hours > 0 ? roundHours(hours) : "·"}
                           {ratio > 1 && <TriangleAlert className="size-3" aria-label="Sobrecarga" />}
                         </div>
                       </TooltipTrigger>
                       <TooltipContent>
                         <p className="font-medium">
-                          <span className="tabular">{hours} h</span> de {m.user.capacityHours} h ({Math.round(ratio * 100)}%)
+                          <span className="tabular">{hours} h</span>{capacity ? ` de ${capacity} h (${Math.round(ratio * 100)}%)` : " asignadas"}
                         </p>
                         <p className="text-muted-foreground">
                           {m.user.name} · semana del {formatDate(week, "d 'de' MMMM")}
@@ -99,6 +104,7 @@ export function WorkloadHeatmap({
             </tr>
           ))}
         </tbody>
+        ))}
       </table>
       <div className="mt-3 flex items-center gap-2 text-[11px] text-muted-foreground">
         Ocupación:
@@ -114,4 +120,8 @@ export function WorkloadHeatmap({
       </div>
     </div>
   );
+}
+
+function roundHours(hours: number) {
+  return hours < 1 ? hours : Math.round(hours);
 }

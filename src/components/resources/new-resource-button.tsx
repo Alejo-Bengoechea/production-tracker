@@ -6,7 +6,7 @@ import { ui, type CreateDefaults } from "@/lib/ui-store";
 
 export function NewResourceButton({
   defaults,
-  label = "Nuevo recurso",
+  label = "Nuevo challenge",
   variant = "default",
 }: {
   defaults?: CreateDefaults;

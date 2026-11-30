@@ -9,7 +9,6 @@ import {
   MoreHorizontal,
   RefreshCw,
   Trash2,
-  X,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -18,7 +17,7 @@ import { toast } from "sonner";
 import { cn } from "cn";
 import { ActivityFeed } from "@/components/shared/activity-feed";
 import { TypeIcon } from "@/components/shared/icons";
-import { ColorDot, ProgressBar } from "@/components/shared/misc";
+import { ColorDot } from "@/components/shared/misc";
 import { UserAvatar } from "@/components/shared/user-avatar";
 import {
   AlertDialog,
@@ -42,21 +41,22 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { CLOSED_CATEGORIES, LANGUAGES } from "@/lib/constants";
+import { CHALLENGE_VERSION_PATTERN, LANGUAGES } from "@/lib/constants";
 import { formatDate, timeAgo } from "@/lib/domain/dates";
 import {
-  changeWorkflowAction,
   deleteResourcesAction,
+  changeWorkflowAction,
   duplicateResourceAction,
+  moveResourceFromDetailAction,
   regenerateCodeAction,
 } from "@/server/actions/resources";
 import type { Lookups } from "@/server/queries/lookups";
 import type { ResourceDetail, ResourceOption } from "@/server/queries/resources";
-import { InlineDate, OptionPicker, PriorityPicker, StagePicker, StatusPicker, UserPicker } from "../pickers";
+import { InlineDate, MultiOptionPicker, OptionPicker, StatePicker, UserPicker } from "../pickers";
+import { ProductionStatusPicker } from "../production-status-picker";
 import { useResourceRows } from "../use-resource-rows";
 import { Comments } from "./comments";
 import { Dependencies } from "./dependencies";
-import { StagePipeline } from "./stage-pipeline";
 
 export function ResourceDetailView({
   detail,
@@ -64,6 +64,7 @@ export function ResourceDetailView({
   options,
   today,
   canEdit,
+  canComment,
   currentUser,
 }: {
   detail: ResourceDetail;
@@ -71,22 +72,21 @@ export function ResourceDetailView({
   options: ResourceOption[];
   today: string;
   canEdit: boolean;
+  canComment: boolean;
   currentUser: { id: string; name: string; color: string; isAdmin: boolean };
 }) {
   const router = useRouter();
-  const api = useResourceRows([detail.row], lookups);
+  const api = useResourceRows([detail.row]);
   const r = api.rows[0] ?? detail.row;
   const [pending, startTransition] = useTransition();
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [pendingWorkflow, setPendingWorkflow] = useState<string | null>(null);
 
   const program = lookups.programs.find((p) => p.id === r.programId);
   const client = lookups.clients.find((c) => c.id === r.clientId);
   const project = lookups.projects.find((p) => p.id === r.projectId);
   const type = lookups.types.find((t) => t.id === r.typeId);
-  const workflow = lookups.workflows.find((w) => w.id === r.workflowId);
   const creator = lookups.users.find((u) => u.id === detail.createdById);
-  const closed = CLOSED_CATEGORIES.includes(r.statusCategory);
+  const closed = r.state === "archived";
   const userList = lookups.users.map((u) => ({ id: u.id, name: u.name, color: u.color }));
 
   const runAction = (fn: () => Promise<{ ok: boolean; error?: string }>, ok?: string) =>
@@ -101,7 +101,7 @@ export function ResourceDetailView({
       {/* Cabecera */}
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4 text-[13px]">
         <Link href="/recursos" className="text-muted-foreground hover:text-foreground">
-          Recursos
+          Challenges
         </Link>
         <ChevronRight className="size-3.5 text-muted-foreground" />
         {program && (
@@ -142,7 +142,7 @@ export function ResourceDetailView({
                     })
                   }
                 >
-                  <CopyPlus /> Duplicar recurso
+                  <CopyPlus /> Duplicar challenge
                 </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => runAction(() => regenerateCodeAction(r.id), "Código regenerado")}>
                   <RefreshCw /> Regenerar código
@@ -164,7 +164,7 @@ export function ResourceDetailView({
             <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
               <TypeIcon icon={type?.icon} />
               {type?.name}
-              {client && <span>· {client.name}</span>}
+              {client && <span>· {client.name} ({client.code})</span>}
               {project && <span>· {project.code} {project.name}</span>}
             </div>
             <input
@@ -197,24 +197,12 @@ export function ResourceDetailView({
               className="mt-5 min-h-24 resize-y border-transparent bg-transparent px-0 text-[14px] leading-relaxed shadow-none hover:border-border focus-visible:border-border focus-visible:px-3"
             />
 
-            <Section title="Flujo de producción" subtitle={workflow?.name}>
-              <StagePipeline
-                resourceId={r.id}
-                stages={detail.stages}
-                lookups={lookups}
-                today={today}
-                dueDate={r.dueDate}
-                canEdit={canEdit && !closed}
-              />
-            </Section>
-
             <Section title="Dependencias">
               <Dependencies
                 resourceId={r.id}
                 dependsOn={detail.dependsOn}
                 blocking={detail.blocking}
                 options={options}
-                lookups={lookups}
                 today={today}
                 canEdit={canEdit}
               />
@@ -227,7 +215,7 @@ export function ResourceDetailView({
                   <TabsTrigger value="activity">Historial ({detail.activity.length})</TabsTrigger>
                 </TabsList>
                 <TabsContent value="comments">
-                  <Comments resourceId={r.id} comments={detail.comments} users={userList} currentUser={currentUser} canEdit={canEdit} />
+                  <Comments resourceId={r.id} comments={detail.comments} users={userList} currentUser={currentUser} canEdit={canComment} />
                 </TabsContent>
                 <TabsContent value="activity">
                   <ActivityFeed entries={detail.activity} users={userList} />
@@ -240,20 +228,12 @@ export function ResourceDetailView({
         {/* Panel de propiedades */}
         <aside className="w-80 shrink-0 overflow-y-auto border-l bg-subtle/60 px-4 py-5 scrollbar-thin">
           <PropGroup title="Estado">
-            <Prop label="Estado">
-              <StatusPicker value={r.statusId} statuses={lookups.statuses} onChange={(v) => api.setStatus(r.id, v)} disabled={!canEdit} />
+            <Prop label="Producción">
+              <ProductionStatusPicker value={r.productionStatus} onChange={(status) => api.setProductionStatus(r, status)}
+                disabled={!canEdit || !r.production} />
             </Prop>
-            <Prop label="Etapa">
-              <StagePicker value={r.currentStageId} stages={workflow?.stages ?? []} onChange={(v) => api.setStage(r.id, v)} disabled={!canEdit || closed} />
-            </Prop>
-            <Prop label="Prioridad">
-              <PriorityPicker value={r.priority} onChange={(v) => api.setPriority(r.id, v)} disabled={!canEdit} />
-            </Prop>
-            <Prop label="Progreso">
-              <div className="flex w-full items-center gap-2 px-1.5">
-                <ProgressBar value={r.progress} />
-                <span className="text-xs text-muted-foreground tabular">{r.progress}%</span>
-              </div>
+            <Prop label="Visualización">
+              <StatePicker value={r.state} onChange={(v) => api.setState(r.id, v)} disabled={!canEdit} />
             </Prop>
           </PropGroup>
 
@@ -293,57 +273,53 @@ export function ResourceDetailView({
           </PropGroup>
 
           <PropGroup title="Clasificación">
+            <Prop label="Flujo de producción">
+              <OptionPicker value={r.workflowId} label="Flujo de producción" disabled={!canEdit || pending}
+                options={lookups.workflows.map(({ id, name }) => ({ value: id, label: name }))}
+                onChange={(id) => id && startTransition(async () => {
+                  const result = await changeWorkflowAction(r.id, id);
+                  if (!result.ok) toast.error(result.error);
+                })} />
+            </Prop>
             <Prop label="Programa">
               <OptionPicker
                 value={r.programId}
                 label="Programa"
                 disabled={!canEdit}
                 options={lookups.programs.map((p) => ({ value: p.id, label: `${p.code} · ${p.name}`, icon: <ColorDot color={p.color} /> }))}
-                onChange={(v) => v && api.update(r.id, { programId: v }, { projectId: null })}
+                onChange={(id) => id && startTransition(async () => {
+                  const result = await moveResourceFromDetailAction(r.id, id);
+                  if (!result.ok) toast.error(result.error);
+                })}
               />
             </Prop>
-            <Prop label="Proyecto">
+            <Prop label="Journey">
               <OptionPicker
                 value={r.projectId}
-                label="Proyecto"
-                allowEmpty="Sin proyecto"
+                label="Journey"
+                allowEmpty="Sin journey"
                 disabled={!canEdit}
                 options={lookups.projects.filter((p) => p.programId === r.programId).map((p) => ({ value: p.id, label: `${p.code} · ${p.name}` }))}
                 onChange={(v) => api.update(r.id, { projectId: v })}
               />
             </Prop>
-            <Prop label="Tipo">
-              <OptionPicker
-                value={r.typeId}
-                label="Tipo"
+            <Prop label="Tipos">
+              <MultiOptionPicker
+                value={[r.typeId, ...r.additionalTypeIds]}
+                label="Tipos"
                 disabled={!canEdit}
-                options={lookups.types.map((t) => ({ value: t.id, label: t.name, icon: <TypeIcon icon={t.icon} /> }))}
-                onChange={(v) => v && api.update(r.id, { typeId: v })}
-              />
-            </Prop>
-            <Prop label="Flujo">
-              <OptionPicker
-                value={r.workflowId}
-                label="Flujo de producción"
-                disabled={!canEdit}
-                options={lookups.workflows.map((w) => ({ value: w.id, label: w.name, hint: `${w.stages.length}` }))}
-                onChange={(v) => v && setPendingWorkflow(v)}
+                options={lookups.types.map((t) => ({ value: t.id, label: t.name }))}
+                onChange={([typeId, ...additionalTypeIds]) => typeId && api.update(r.id, { typeId, additionalTypeIds })}
               />
             </Prop>
           </PropGroup>
 
           <PropGroup title="Producción">
-            <Prop label="Horas est.">
-              <NumberField value={r.estimatedHours} suffix="h" disabled={!canEdit} onSave={(v) => api.update(r.id, { estimatedHours: v ?? 0 })} />
-            </Prop>
-            <Prop label="Duración">
-              <NumberField value={r.durationMinutes} suffix="min" disabled={!canEdit} onSave={(v) => api.update(r.id, { durationMinutes: v })} />
-            </Prop>
-            <Prop label="Idioma">
-              <OptionPicker value={r.language} options={LANGUAGES} disabled={!canEdit} onChange={(v) => v && api.update(r.id, { language: v })} />
+            <Prop label="Idiomas">
+              <MultiOptionPicker value={r.languages} options={LANGUAGES} disabled={!canEdit} onChange={(v) => v.length && api.update(r.id, { languages: v })} />
             </Prop>
             <Prop label="Versión">
-              <TextField value={r.version} disabled={!canEdit} onSave={(v) => v && api.update(r.id, { version: v })} />
+              <TextField value={r.version} disabled={!canEdit} pattern={CHALLENGE_VERSION_PATTERN} onSave={(v) => api.update(r.id, { version: v })} />
             </Prop>
           </PropGroup>
 
@@ -351,17 +327,12 @@ export function ResourceDetailView({
             <Prop label="Código">
               <CodeField code={r.code} disabled={!canEdit} onSave={(v) => api.update(r.id, { code: v })} />
             </Prop>
-            <Prop label="Cód. externo" hint="LMS / sistema del cliente">
-              <TextField value={r.externalCode ?? ""} placeholder="Añadir…" disabled={!canEdit} onSave={(v) => api.update(r.id, { externalCode: v || null })} />
-            </Prop>
-            <Prop label="Etiquetas">
-              <TagsField tags={r.tags} disabled={!canEdit} onSave={(tags) => api.update(r.id, { tags })} />
-            </Prop>
           </PropGroup>
+
 
           {r.blockedBy > 0 && (
             <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
-              Depende de {r.blockedBy} {r.blockedBy === 1 ? "recurso que aún no se ha entregado" : "recursos que aún no se han entregado"}.
+              Depende de {r.blockedBy} {r.blockedBy === 1 ? "challenge que aún no se ha entregado" : "challenges que aún no se han entregado"}.
             </p>
           )}
           {creator && (
@@ -377,7 +348,7 @@ export function ResourceDetailView({
           <AlertDialogHeader>
             <AlertDialogTitle>¿Eliminar {r.code}?</AlertDialogTitle>
             <AlertDialogDescription>
-              Se eliminarán sus etapas, comentarios y dependencias. El historial de actividad se conserva. Esta acción no se puede deshacer.
+              Se eliminarán sus comentarios y dependencias. El historial de actividad se conserva. Esta acción no se puede deshacer.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -399,29 +370,6 @@ export function ResourceDetailView({
         </AlertDialogContent>
       </AlertDialog>
 
-      <AlertDialog open={!!pendingWorkflow} onOpenChange={(o) => !o && setPendingWorkflow(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>¿Cambiar el flujo de producción?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Las etapas actuales se sustituirán por las del flujo «{lookups.workflows.find((w) => w.id === pendingWorkflow)?.name}»
-              y se replanificarán desde la fecha de inicio. El progreso de las etapas se reinicia.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancelar</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                const wf = pendingWorkflow!;
-                setPendingWorkflow(null);
-                runAction(() => changeWorkflowAction(r.id, wf), "Flujo actualizado");
-              }}
-            >
-              Cambiar flujo
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </div>
   );
 }
@@ -466,54 +414,38 @@ function TextField({
   onSave,
   disabled,
   placeholder,
+  pattern,
 }: {
   value: string;
   onSave: (value: string) => void;
   disabled?: boolean;
   placeholder?: string;
+  pattern?: string;
 }) {
   return (
     <input
       key={value}
       defaultValue={value}
       placeholder={placeholder}
+      pattern={pattern}
+      required={!!pattern}
+      inputMode={pattern ? "numeric" : undefined}
       disabled={disabled}
       className={fieldClass}
-      onBlur={(e) => e.target.value.trim() !== value && onSave(e.target.value.trim())}
-      onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+      onBlur={(e) => {
+        const input = e.currentTarget;
+        if (!input.validity.valid) {
+          toast.error("La versión debe ser un número entero positivo.");
+          input.value = value;
+          return;
+        }
+        if (input.value.trim() !== value) onSave(input.value.trim());
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") e.currentTarget.value = value;
+        if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
+      }}
     />
-  );
-}
-
-function NumberField({
-  value,
-  onSave,
-  suffix,
-  disabled,
-}: {
-  value: number | null;
-  onSave: (value: number | null) => void;
-  suffix: string;
-  disabled?: boolean;
-}) {
-  return (
-    <div className="flex items-center">
-      <input
-        key={String(value)}
-        type="number"
-        min={0}
-        step="0.5"
-        defaultValue={value ?? ""}
-        disabled={disabled}
-        className={cn(fieldClass, "w-20 tabular")}
-        onBlur={(e) => {
-          const v = e.target.value === "" ? null : Number(e.target.value);
-          if (v !== value) onSave(v);
-        }}
-        onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-      />
-      <span className="text-xs text-muted-foreground">{suffix}</span>
-    </div>
   );
 }
 
@@ -560,36 +492,6 @@ function CodeField({ code, onSave, disabled }: { code: string; onSave: (v: strin
       >
         <Copy />
       </Button>
-    </div>
-  );
-}
-
-function TagsField({ tags, onSave, disabled }: { tags: string[]; onSave: (tags: string[]) => void; disabled?: boolean }) {
-  return (
-    <div className="flex flex-wrap items-center gap-1 px-1 py-1">
-      {tags.map((t) => (
-        <span key={t} className="inline-flex items-center gap-0.5 rounded bg-background px-1.5 py-0.5 text-[11px] ring-1 ring-border">
-          {t}
-          {!disabled && (
-            <button type="button" aria-label={`Quitar ${t}`} onClick={() => onSave(tags.filter((x) => x !== t))} className="text-muted-foreground hover:text-foreground">
-              <X className="size-2.5" />
-            </button>
-          )}
-        </span>
-      ))}
-      {!disabled && (
-        <input
-          placeholder="+ etiqueta"
-          className="h-6 w-20 bg-transparent px-1 text-[11px] outline-none placeholder:text-muted-foreground"
-          onKeyDown={(e) => {
-            if (e.key !== "Enter") return;
-            e.preventDefault();
-            const v = e.currentTarget.value.trim();
-            if (v && !tags.includes(v)) onSave([...tags, v]);
-            e.currentTarget.value = "";
-          }}
-        />
-      )}
     </div>
   );
 }

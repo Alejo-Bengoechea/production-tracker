@@ -113,6 +113,7 @@ export function LoadLabel({ value, capacity }: { value: number; capacity: number
 export interface WeekPoint {
   week: string;
   label: string;
+  isoWeek: number;
   isCurrent: boolean;
   isFuture: boolean;
   delivered: number;
@@ -164,7 +165,7 @@ export function ThroughputChart({ data }: { data: WeekPoint[] }) {
           <tbody>
             {data.map((d) => (
               <tr key={d.week} className={cn("border-t", d.isCurrent && "font-medium")}>
-                <td className="py-1">{d.label}{d.isCurrent && " (actual)"}</td>
+                <td className="py-1">{d.label} · Semana {d.isoWeek}{d.isCurrent && " (actual)"}</td>
                 <td className="py-1 text-right tabular">{d.isFuture ? "—" : d.delivered}</td>
                 <td className="py-1 text-right tabular">{d.planned}</td>
               </tr>
@@ -172,7 +173,7 @@ export function ThroughputChart({ data }: { data: WeekPoint[] }) {
           </tbody>
         </table>
       ) : (
-        <div className="flex">
+        <div className="flex overflow-x-auto scrollbar-thin">
           <div className="relative mr-2 flex w-6 flex-col justify-between text-right text-[10px] text-muted-foreground tabular" style={{ height: H }}>
             {ticks.map((t) => (
               <span key={t} className="-translate-y-1/2 first:translate-y-0 last:translate-y-0">
@@ -180,7 +181,7 @@ export function ThroughputChart({ data }: { data: WeekPoint[] }) {
               </span>
             ))}
           </div>
-          <div className="relative flex-1">
+          <div className="relative min-w-[32rem] flex-1">
             <div className="absolute inset-x-0 top-0 flex flex-col justify-between" style={{ height: H }} aria-hidden>
               {ticks.map((t) => (
                 <div key={t} className={cn("h-px", t === 0 ? "bg-border" : "bg-viz-grid")} />
@@ -193,7 +194,7 @@ export function ThroughputChart({ data }: { data: WeekPoint[] }) {
                     <div
                       tabIndex={0}
                       className="group flex h-full flex-1 items-end justify-center gap-0.5 rounded-sm outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50"
-                      aria-label={`Semana del ${d.label}: ${d.delivered} entregados, ${d.planned} deadlines`}
+                      aria-label={`Semana ${d.isoWeek} del ${d.label}: ${d.delivered} entregados, ${d.planned} deadlines`}
                     >
                       {!d.isFuture && (
                         <span
@@ -210,7 +211,7 @@ export function ThroughputChart({ data }: { data: WeekPoint[] }) {
                     </div>
                   </TooltipTrigger>
                   <TooltipContent>
-                    <p className="mb-1 font-medium">Semana del {d.label}{d.isCurrent ? " (actual)" : ""}</p>
+                    <p className="mb-1 font-medium">Semana {d.isoWeek} del {d.label}{d.isCurrent ? " (actual)" : ""}</p>
                     {!d.isFuture && (
                       <p className="flex items-center gap-1.5">
                         <span className="h-0.5 w-3 bg-viz-1" />
@@ -226,9 +227,10 @@ export function ThroughputChart({ data }: { data: WeekPoint[] }) {
               ))}
             </div>
             <div className="mt-1.5 flex justify-between gap-1 text-[10px] text-muted-foreground">
-              {data.map((d, i) => (
+              {data.map((d) => (
                 <span key={d.week} className={cn("flex-1 text-center", d.isCurrent && "font-semibold text-foreground")}>
-                  {i % 2 === 0 || d.isCurrent ? d.label : ""}
+                  <span className="block whitespace-nowrap">{d.label}</span>
+                  <span className="block">S{d.isoWeek}</span>
                 </span>
               ))}
             </div>

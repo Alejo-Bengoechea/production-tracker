@@ -4,56 +4,62 @@ import {
   asc,
   desc,
   eq,
-  gte,
   inArray,
-  isNull,
   like,
-  lt,
-  lte,
-  notInArray,
   or,
   sql,
   type SQL,
+  type SQLWrapper,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { cache } from "react";
 import { db } from "@/db";
 import {
   activities,
+  challenges,
   comments,
   programs,
   resourceAssignments,
   resourceDependencies,
   resources,
-  resourceStages,
-  statuses,
-  workflowStages,
-  type StatusCategory,
+  workflows,
+  type ChallengeStatus,
 } from "@/db/schema";
-import { CLOSED_CATEGORIES } from "@/lib/constants";
 import { addDaysISO } from "@/lib/domain/dates";
+import { computeMilestones } from "@/lib/domain/challenge-pipeline";
+import type { WorkflowStage } from "@/lib/domain/workflow-definition";
+import { FINAL_PRODUCTION_STATUS, INITIAL_PRODUCTION_STATUS, type ChallengeDisplayState } from "@/lib/domain/challenge-state";
 import type { ResourceFilters } from "@/lib/filters";
 import { requestToday } from "../request";
 
 export interface ResourceRow {
+  vacationConflicts?: string[];
+  production?: Pick<typeof challenges.$inferSelect, "id" | "pmId" | "diId" | "diUserId" | "dgId" | "dgUserId" | "qaId" | "qaUserId" |
+    "overrides" | "completedAt" | "program" | "project" | "releaseWeek" | "distributed" | "sortOrder">;
+  productionStatus: ChallengeStatus;
   id: string;
   code: string;
   title: string;
   externalCode: string | null;
   typeId: string;
+  additionalTypeIds: string[];
   programId: string;
   projectId: string | null;
+  journeyOrder: number | null;
   clientId: string;
   workflowId: string;
-  currentStageId: string | null;
-  statusId: string;
-  statusCategory: StatusCategory;
+  workflowName: string;
+  workflowStages: WorkflowStage[];
+  state: ChallengeDisplayState;
   priority: (typeof resources.$inferSelect)["priority"];
-  language: string;
+  languages: string[];
   durationMinutes: number | null;
   estimatedHours: number;
   version: string;
   tags: string[];
+  linkBasecamp: string | null;
+  linkKanbanize: string | null;
+  linkSharepoint: string | null;
   requestedAt: string | null;
   startDate: string | null;
   dueDate: string | null;
@@ -61,15 +67,17 @@ export interface ResourceRow {
   updatedAt: Date;
   /** roleId → userId */
   assignments: Record<string, string>;
-  stagesDone: number;
-  stagesTotal: number;
-  progress: number;
   /** Dependencias aún no entregadas. */
   blockedBy: number;
-  currentStageEnd: string | null;
 }
 
-function buildConditions(f: ResourceFilters, today: string): SQL[] {
+const productionStatus = sql<ChallengeStatus>`coalesce(${challenges.status}, ${INITIAL_PRODUCTION_STATUS})`;
+function displayState(manualState: SQLWrapper) {
+  return sql<ChallengeDisplayState>`case when ${productionStatus} = ${FINAL_PRODUCTION_STATUS} then ${manualState} else 'in_production' end`;
+}
+const challengeState = displayState(resources.state);
+
+function buildConditions(f: ResourceFilters): SQL[] {
   const conditions: SQL[] = [];
   if (f.q) {
     const term = `%${f.q.replace(/[%_]/g, "")}%`;
@@ -85,49 +93,52 @@ function buildConditions(f: ResourceFilters, today: string): SQL[] {
   if (f.clients.length) conditions.push(inArray(programs.clientId, f.clients));
   if (f.programs.length) conditions.push(inArray(resources.programId, f.programs));
   if (f.projects.length) conditions.push(inArray(resources.projectId, f.projects));
-  if (f.statuses.length) conditions.push(inArray(resources.statusId, f.statuses));
-  if (f.types.length) conditions.push(inArray(resources.typeId, f.types));
+  if (f.states.length) conditions.push(inArray(challengeState, f.states));
+  if (f.productionStatuses.length) conditions.push(inArray(productionStatus, f.productionStatuses));
+  if (f.workflows.length) conditions.push(inArray(resources.workflowId, f.workflows));
+  if (f.types.length) {
+    conditions.push(sql`(${inArray(resources.typeId, f.types)} OR EXISTS (
+      SELECT 1 FROM json_each(${resources.additionalTypeIds}) WHERE ${inArray(sql`value`, f.types)}
+    ))`);
+  }
   if (f.priorities.length) conditions.push(inArray(resources.priority, f.priorities));
   if (f.assignees.length) {
     conditions.push(
-      inArray(
+      or(inArray(
         resources.id,
         db
           .select({ id: resourceAssignments.resourceId })
           .from(resourceAssignments)
           .where(inArray(resourceAssignments.userId, f.assignees)),
-      ),
+      ), ...[challenges.pmId, challenges.diUserId, challenges.dgUserId, challenges.qaUserId, challenges.diId, challenges.dgId, challenges.qaId]
+        .map((column) => inArray(column, f.assignees)))!,
     );
   }
-  if (f.hideClosed) conditions.push(notInArray(statuses.category, CLOSED_CATEGORIES));
-  const open = notInArray(statuses.category, CLOSED_CATEGORIES);
-  switch (f.due) {
-    case "vencidos":
-      conditions.push(and(lt(resources.dueDate, today), open)!);
-      break;
-    case "hoy":
-      conditions.push(eq(resources.dueDate, today));
-      break;
-    case "semana":
-      conditions.push(and(gte(resources.dueDate, today), lte(resources.dueDate, addDaysISO(today, 7)))!);
-      break;
-    case "mes":
-      conditions.push(and(gte(resources.dueDate, today), lte(resources.dueDate, addDaysISO(today, 30)))!);
-      break;
-    case "sin-fecha":
-      conditions.push(isNull(resources.dueDate));
-      break;
-  }
-  if (f.from) conditions.push(gte(resources.dueDate, f.from));
-  if (f.to) conditions.push(lte(resources.dueDate, f.to));
+  if (f.hideClosed) conditions.push(sql`${challengeState} <> 'archived'`);
   return conditions;
+}
+
+function matchesDeadline(row: Pick<ResourceRow, "state" | "dueDate">, filters: ResourceFilters, today: string, rangeEnd: string) {
+  const date = row.dueDate;
+  if (filters.from && (!date || date < filters.from)) return false;
+  if (filters.to && (!date || date > filters.to)) return false;
+  switch (filters.due) {
+    case "vencidos": return !!date && date < today && row.state !== "archived";
+    case "hoy": return date === today;
+    case "semana":
+    case "mes": return !!date && date >= today && date <= rangeEnd;
+    case "sin-fecha": return !date;
+    default: return true;
+  }
 }
 
 export const EMPTY_FILTERS: ResourceFilters = {
   clients: [],
   programs: [],
   projects: [],
-  statuses: [],
+  states: [],
+  productionStatuses: [],
+  workflows: [],
   assignees: [],
   types: [],
   priorities: [],
@@ -136,32 +147,43 @@ export const EMPTY_FILTERS: ResourceFilters = {
 
 export async function listResources(
   filters: ResourceFilters = EMPTY_FILTERS,
-  options: { ids?: string[]; limit?: number } = {},
+  options: { ids?: string[]; limit?: number; inTracker?: boolean } = {},
 ): Promise<ResourceRow[]> {
   const today = await requestToday();
-  const conditions = buildConditions(filters, today);
+  const conditions = buildConditions(filters);
   if (options.ids) conditions.push(inArray(resources.id, options.ids));
+  if (options.inTracker) conditions.push(eq(challenges.inTracker, true));
 
-  const rows = await db
+  const records = await db
     .select({
       id: resources.id,
       code: resources.code,
       title: resources.title,
       externalCode: resources.externalCode,
       typeId: resources.typeId,
+      additionalTypeIds: resources.additionalTypeIds,
       programId: resources.programId,
       projectId: resources.projectId,
+      journeyOrder: resources.journeyOrder,
       clientId: programs.clientId,
       workflowId: resources.workflowId,
-      currentStageId: resources.currentStageId,
-      statusId: resources.statusId,
-      statusCategory: statuses.category,
+      workflowName: workflows.name,
+      workflowStages: workflows.stages,
+      state: challengeState,
+      productionStatus,
+      production: { id: challenges.id, pmId: challenges.pmId, diId: challenges.diId, diUserId: challenges.diUserId,
+        dgId: challenges.dgId, dgUserId: challenges.dgUserId, qaId: challenges.qaId, qaUserId: challenges.qaUserId,
+        overrides: challenges.overrides, completedAt: challenges.completedAt, program: challenges.program, project: challenges.project,
+        releaseWeek: challenges.releaseWeek, distributed: challenges.distributed, sortOrder: challenges.sortOrder },
       priority: resources.priority,
-      language: resources.language,
+      languages: resources.languages,
       durationMinutes: resources.durationMinutes,
       estimatedHours: resources.estimatedHours,
       version: resources.version,
       tags: resources.tags,
+      linkBasecamp: resources.linkBasecamp,
+      linkKanbanize: resources.linkKanbanize,
+      linkSharepoint: resources.linkSharepoint,
       requestedAt: resources.requestedAt,
       startDate: resources.startDate,
       dueDate: resources.dueDate,
@@ -170,43 +192,33 @@ export async function listResources(
     })
     .from(resources)
     .innerJoin(programs, eq(resources.programId, programs.id))
-    .innerJoin(statuses, eq(resources.statusId, statuses.id))
+    .innerJoin(workflows, eq(workflows.id, resources.workflowId))
+    .leftJoin(challenges, eq(challenges.resourceId, resources.id))
     .where(conditions.length ? and(...conditions) : undefined)
-    .orderBy(sql`${resources.dueDate} is null`, asc(resources.dueDate), asc(resources.code))
-    .limit(options.limit ?? 2000);
+    .orderBy(asc(resources.code));
+
+  const rangeEnd = addDaysISO(today, filters.due === "mes" ? 30 : 7);
+  const matched = records.map((row) => ({
+    ...row,
+    dueDate: row.dueDate ?? row.production?.completedAt ?? computeMilestones(
+      row.workflowStages.flatMap(({ steps }) => steps), row.startDate, row.production?.overrides,
+    ).at(-1)?.date ?? null,
+  })).filter((row) => matchesDeadline(row, filters, today, rangeEnd))
+    .sort((a, b) => (a.dueDate ?? "9999").localeCompare(b.dueDate ?? "9999"));
+  const rows = options.limit === undefined ? matched : matched.slice(0, options.limit);
 
   if (!rows.length) return [];
   const ids = rows.map((r) => r.id);
 
-  const depStatus = alias(statuses, "dep_status");
   const depResource = alias(resources, "dep_resource");
-  const [assignmentRows, stageAgg, depRows] = await Promise.all([
+  const [assignmentRows, depRows] = await Promise.all([
     db.select().from(resourceAssignments).where(inArray(resourceAssignments.resourceId, ids)),
     db
-      .select({
-        resourceId: resourceStages.resourceId,
-        done: sql<number>`sum(case when ${resourceStages.state} = 'done' then 1 else 0 end)`,
-        total: sql<number>`sum(case when ${resourceStages.state} <> 'skipped' then 1 else 0 end)`,
-      })
-      .from(resourceStages)
-      .where(inArray(resourceStages.resourceId, ids))
-      .groupBy(resourceStages.resourceId),
-    db
-      .select({ resourceId: resourceDependencies.resourceId, category: depStatus.category })
+      .select({ resourceId: resourceDependencies.resourceId, deliveredAt: depResource.deliveredAt })
       .from(resourceDependencies)
       .innerJoin(depResource, eq(resourceDependencies.dependsOnId, depResource.id))
-      .innerJoin(depStatus, eq(depResource.statusId, depStatus.id))
       .where(inArray(resourceDependencies.resourceId, ids)),
   ]);
-
-  const currentStageEnds = await db
-    .select({
-      resourceId: resourceStages.resourceId,
-      stageId: resourceStages.stageId,
-      plannedEnd: resourceStages.plannedEnd,
-    })
-    .from(resourceStages)
-    .where(and(inArray(resourceStages.resourceId, ids), eq(resourceStages.state, "in_progress")));
 
   const assignments = new Map<string, Record<string, string>>();
   for (const a of assignmentRows) {
@@ -214,79 +226,23 @@ export async function listResources(
     current[a.roleId] = a.userId;
     assignments.set(a.resourceId, current);
   }
-  const aggs = new Map(stageAgg.map((s) => [s.resourceId, s]));
   const blocked = new Map<string, number>();
   for (const d of depRows) {
-    if (d.category !== "completed" && d.category !== "canceled") {
-      blocked.set(d.resourceId, (blocked.get(d.resourceId) ?? 0) + 1);
-    }
+    if (!d.deliveredAt) blocked.set(d.resourceId, (blocked.get(d.resourceId) ?? 0) + 1);
   }
-  const stageEnd = new Map(currentStageEnds.map((s) => [`${s.resourceId}:${s.stageId}`, s.plannedEnd]));
 
-  return rows.map((r) => {
-    const agg = aggs.get(r.id);
-    const done = Number(agg?.done ?? 0);
-    const total = Number(agg?.total ?? 0);
-    const progress =
-      r.statusCategory === "completed" ? 100 : total ? Math.round((done / total) * 100) : 0;
-    return {
-      ...r,
-      assignments: assignments.get(r.id) ?? {},
-      stagesDone: done,
-      stagesTotal: total,
-      progress,
-      blockedBy: blocked.get(r.id) ?? 0,
-      currentStageEnd: r.currentStageId ? (stageEnd.get(`${r.id}:${r.currentStageId}`) ?? null) : null,
-    };
-  });
+  return rows.map((r) => ({
+    ...r,
+    production: r.production ?? undefined,
+    assignments: assignments.get(r.id) ?? {},
+    blockedBy: blocked.get(r.id) ?? 0,
+  }));
 }
 
-export interface StageSegment {
-  id: string;
-  resourceId: string;
-  stageId: string;
-  name: string;
-  color: string;
-  roleId: string | null;
-  state: (typeof resourceStages.$inferSelect)["state"];
-  assigneeId: string | null;
-  plannedStart: string | null;
-  plannedEnd: string | null;
-  estimatedHours: number;
-  startedAt: Date | null;
-  completedAt: Date | null;
-  sortOrder: number;
-}
-
-export async function listStagesFor(resourceIds?: string[]): Promise<StageSegment[]> {
-  if (resourceIds && !resourceIds.length) return [];
-  return db
-    .select({
-      id: resourceStages.id,
-      resourceId: resourceStages.resourceId,
-      stageId: resourceStages.stageId,
-      name: workflowStages.name,
-      color: workflowStages.color,
-      roleId: workflowStages.roleId,
-      state: resourceStages.state,
-      assigneeId: resourceStages.assigneeId,
-      plannedStart: resourceStages.plannedStart,
-      plannedEnd: resourceStages.plannedEnd,
-      estimatedHours: resourceStages.estimatedHours,
-      startedAt: resourceStages.startedAt,
-      completedAt: resourceStages.completedAt,
-      sortOrder: resourceStages.sortOrder,
-    })
-    .from(resourceStages)
-    .innerJoin(workflowStages, eq(resourceStages.stageId, workflowStages.id))
-    .where(resourceIds ? inArray(resourceStages.resourceId, resourceIds) : undefined)
-    .orderBy(asc(resourceStages.resourceId), asc(resourceStages.sortOrder));
-}
-
-/** Fotografía completa de la producción (recursos + etapas). Se comparte en la misma petición. */
+/** Fotografía completa de la producción (recursos). Se comparte en la misma petición. */
 export const getProductionSnapshot = cache(async () => {
-  const [rows, stages] = await Promise.all([listResources(), listStagesFor()]);
-  return { rows, stages, today: await requestToday() };
+  const rows = await listResources();
+  return { rows, today: await requestToday() };
 });
 
 export async function getResourceDetail(id: string) {
@@ -295,29 +251,30 @@ export async function getResourceDetail(id: string) {
 
   const [base] = await db.select().from(resources).where(eq(resources.id, id));
   const depResource = alias(resources, "dep_resource");
-  const [stages, dependsOn, blocking, commentRows, activityRows] = await Promise.all([
-    listStagesFor([id]),
+  const [dependsOn, blocking, commentRows, activityRows] = await Promise.all([
     db
       .select({
         id: depResource.id,
         code: depResource.code,
         title: depResource.title,
-        statusId: depResource.statusId,
+        state: displayState(depResource.state),
         dueDate: depResource.dueDate,
       })
       .from(resourceDependencies)
       .innerJoin(depResource, eq(resourceDependencies.dependsOnId, depResource.id))
+      .leftJoin(challenges, eq(challenges.resourceId, depResource.id))
       .where(eq(resourceDependencies.resourceId, id)),
     db
       .select({
         id: depResource.id,
         code: depResource.code,
         title: depResource.title,
-        statusId: depResource.statusId,
+        state: displayState(depResource.state),
         dueDate: depResource.dueDate,
       })
       .from(resourceDependencies)
       .innerJoin(depResource, eq(resourceDependencies.resourceId, depResource.id))
+      .leftJoin(challenges, eq(challenges.resourceId, depResource.id))
       .where(eq(resourceDependencies.dependsOnId, id)),
     db
       .select({
@@ -342,7 +299,6 @@ export async function getResourceDetail(id: string) {
     description: base?.description ?? null,
     createdAt: base?.createdAt ?? null,
     createdById: base?.createdById ?? null,
-    stages,
     dependsOn,
     blocking,
     comments: commentRows,
@@ -361,10 +317,11 @@ export async function searchResources(term: string, limit = 12) {
       id: resources.id,
       code: resources.code,
       title: resources.title,
-      statusId: resources.statusId,
+      state: challengeState,
       externalCode: resources.externalCode,
     })
     .from(resources)
+    .leftJoin(challenges, eq(challenges.resourceId, resources.id))
     .where(
       or(
         like(resources.title, like_),
@@ -379,9 +336,11 @@ export async function searchResources(term: string, limit = 12) {
 /** Lista ligera para selectores (dependencias, búsqueda). */
 export async function listResourceOptions() {
   return db
-    .select({ id: resources.id, code: resources.code, title: resources.title, statusId: resources.statusId })
+    .select({ id: resources.id, code: resources.code, title: resources.title, state: challengeState })
     .from(resources)
+    .leftJoin(challenges, eq(challenges.resourceId, resources.id))
     .orderBy(asc(resources.code));
 }
 
 export type ResourceOption = Awaited<ReturnType<typeof listResourceOptions>>[number];
+

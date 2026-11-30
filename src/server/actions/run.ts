@@ -1,7 +1,8 @@
 import "server-only";
-import { refresh } from "next/cache";
+import { refresh, revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
+import { assertWritableSession } from "../auth";
 import { DomainError } from "../services/core";
 
 export type ActionResult<T = undefined> =
@@ -11,11 +12,20 @@ export type ActionResult<T = undefined> =
 /**
  * Envuelve una Server Action: valida, ejecuta, refresca el router del cliente y
  * convierte los errores esperados en un resultado mostrable.
+ *
+ * `paths` revalida además rutas ya visitadas y cacheadas por el router (p. ej. el
+ * listado de /programas tras crear un journey desde la ficha de un programa), ya
+ * que `refresh()` solo actualiza la ruta actual.
  */
-export async function run<T>(fn: () => Promise<T>, options: { refresh?: boolean } = {}): Promise<ActionResult<T>> {
+export async function run<T>(
+  fn: () => Promise<T>,
+  options: { refresh?: boolean; paths?: string[] } = {},
+): Promise<ActionResult<T>> {
   try {
+    await assertWritableSession();
     const data = await fn();
     if (options.refresh !== false) refresh();
+    for (const path of options.paths ?? []) revalidatePath(path);
     return { ok: true, data };
   } catch (error) {
     unstable_rethrow(error);

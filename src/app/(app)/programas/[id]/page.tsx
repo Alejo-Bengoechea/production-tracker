@@ -1,15 +1,16 @@
-import { ChevronRight, FileQuestion, Layers, TriangleAlert } from "lucide-react";
+import { ChevronRight, FileQuestion, Layers, Pencil, Plus, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { Suspense } from "react";
 import { StatTile } from "@/components/charts/charts";
+import { ProjectDialog } from "@/components/programs/program-dialogs";
+import { ProgramChallenges, type ChallengeGroup } from "@/components/programs/program-challenges";
 import { NewResourceButton } from "@/components/resources/new-resource-button";
-import { StatusIcon, TypeIcon } from "@/components/shared/icons";
-import { ColorDot, DueDate, EmptyState, ProgressBar, SectionCard } from "@/components/shared/misc";
-import { AvatarStack } from "@/components/shared/user-avatar";
+import { TypeIcon } from "@/components/shared/icons";
+import { ColorDot, DueDate, EmptyState } from "@/components/shared/misc";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { CLOSED_CATEGORIES } from "@/lib/constants";
 import { formatDate } from "@/lib/domain/dates";
+import { getCurrentUser, canWrite } from "@/server/auth";
 import { getProgramDetail } from "@/server/queries/insights";
 import { getLookups } from "@/server/queries/lookups";
 
@@ -23,7 +24,7 @@ export default function ProgramPage(props: PageProps<"/programas/[id]">) {
 
 async function ProgramContent({ params }: Pick<PageProps<"/programas/[id]">, "params">) {
   const { id } = await params;
-  const [detail, lookups] = await Promise.all([getProgramDetail(id), getLookups()]);
+  const [detail, lookups, user] = await Promise.all([getProgramDetail(id), getLookups(), getCurrentUser()]);
   if (!detail) {
     return (
       <EmptyState icon={FileQuestion} title="Programa no encontrado">
@@ -34,16 +35,55 @@ async function ProgramContent({ params }: Pick<PageProps<"/programas/[id]">, "pa
     );
   }
   const { program, client, projects, rows, today } = detail;
-  const valid = rows.filter((r) => r.statusCategory !== "canceled");
-  const open = valid.filter((r) => !CLOSED_CATEGORIES.includes(r.statusCategory));
-  const progress = valid.length ? Math.round(valid.reduce((s, r) => s + r.progress, 0) / valid.length) : 0;
-  const owner = lookups.users.find((u) => u.id === program.ownerId);
-  const statusById = new Map(lookups.statuses.map((s) => [s.id, s]));
+  const canEdit = canWrite(user, "manager");
+  const valid = rows;
+  const open = valid.filter((r) => r.state !== "archived");
   const typeById = new Map(lookups.types.map((t) => [t.id, t]));
-  const groups = [
-    ...projects.map((p) => ({ key: p.id, title: `${p.code} · ${p.name}`, dates: p.startDate && p.endDate ? `${formatDate(p.startDate)} – ${formatDate(p.endDate)}` : null, rows: rows.filter((r) => r.projectId === p.id) })),
-    { key: "none", title: "Sin proyecto", dates: null, rows: rows.filter((r) => !r.projectId) },
-  ].filter((g) => g.rows.length);
+  const itemsByJourney = new Map<string | null, ChallengeGroup["items"]>();
+  for (const row of rows) {
+    const type = typeById.get(row.typeId);
+    const items = itemsByJourney.get(row.projectId) ?? [];
+    items.push({
+      id: row.id,
+      label: `${row.code} ${row.title}`,
+      title: row.title,
+      card: (
+        <Link href={`/recursos/${row.id}`} draggable={false} className="flex h-full min-w-0 flex-col gap-2 rounded-md px-3 pb-3 pt-1 hover:bg-subtle">
+          <span className="truncate font-mono text-[10px] font-medium text-muted-foreground" title={row.code}>{row.code}</span>
+          <span className="line-clamp-2 text-sm font-semibold leading-snug" title={row.title}>{row.title}</span>
+          <div className="mt-auto flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pt-1 text-[11px] text-muted-foreground">
+            <span className="flex min-w-0 items-center gap-1"><TypeIcon icon={type?.icon} /><span className="truncate">{type?.name}</span></span>
+            {row.dueDate && <DueDate date={row.dueDate} today={today} closed={row.state === "archived"} className="text-[11px]" />}
+          </div>
+        </Link>
+      ),
+      content: (
+        <Link href={`/recursos/${row.id}`} draggable={false} className="flex min-w-0 items-center gap-2 rounded-md px-2 py-2.5 hover:bg-subtle">
+          <span className="max-w-[42%] shrink-0 truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground" title={row.code}>{row.code}</span>
+          <span className="min-w-0 flex-1 truncate text-[13px] font-medium" title={row.title}>{row.title}</span>
+          <span className="hidden shrink-0 text-muted-foreground @min-[26rem]:inline-flex"><TypeIcon icon={type?.icon} /></span>
+          {row.dueDate && <DueDate date={row.dueDate} today={today} closed={row.state === "archived"} className="hidden shrink-0 text-right text-xs @min-[26rem]:inline" />}
+        </Link>
+      ),
+    });
+    itemsByJourney.set(row.projectId, items);
+  }
+  const groups: ChallengeGroup[] = [
+    { projectId: null, title: "Challenges sin asignar", items: itemsByJourney.get(null) ?? [] },
+    ...projects.map((project) => ({
+      projectId: project.id,
+      title: `${project.code} · ${project.name}`,
+      description: project.startDate && project.endDate
+        ? `${formatDate(project.startDate)} – ${formatDate(project.endDate)}`
+        : undefined,
+      items: itemsByJourney.get(project.id) ?? [],
+      action: canEdit ? (
+        <ProjectDialog project={project} challengeCount={itemsByJourney.get(project.id)?.length ?? 0} programId={program.id} programLabel={`${program.code} · ${program.name}`}>
+          <Button size="sm" variant="ghost"><Pencil /> Editar journey</Button>
+        </ProjectDialog>
+      ) : undefined,
+    })),
+  ];
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -52,10 +92,17 @@ async function ProgramContent({ params }: Pick<PageProps<"/programas/[id]">, "pa
           Programas
         </Link>
         <ChevronRight className="size-3.5 text-muted-foreground" />
-        <span className="text-muted-foreground">{client?.name}</span>
+        <span className="text-muted-foreground">{client && `${client.name} (${client.code})`}</span>
         <ChevronRight className="size-3.5 text-muted-foreground" />
         <span className="font-medium">{program.name}</span>
         <div className="ml-auto flex gap-2">
+          {canEdit && (
+            <ProjectDialog programId={program.id} programLabel={`${program.code} · ${program.name}`}>
+              <Button size="sm" variant="outline">
+                <Plus /> Agregar journey
+              </Button>
+            </ProjectDialog>
+          )}
           <Button size="sm" variant="outline" asChild>
             <Link href={`/recursos?programa=${program.id}`}>
               <Layers /> Abrir en el tracker
@@ -73,15 +120,12 @@ async function ProgramContent({ params }: Pick<PageProps<"/programas/[id]">, "pa
                 {client?.code} / {program.code}
               </p>
               <h1 className="text-2xl font-semibold tracking-tight">{program.name}</h1>
-              {program.description && <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{program.description}</p>}
-              {owner && <p className="mt-1 text-xs text-muted-foreground">Responsable: {owner.name}</p>}
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            <StatTile label="Recursos" value={valid.length} hint={`${projects.length} proyectos`} />
-            <StatTile label="Activos" value={open.filter((r) => r.statusCategory !== "backlog").length} hint={`${open.filter((r) => r.statusCategory === "backlog").length} en backlog`} />
-            <StatTile label="Entregados" value={valid.filter((r) => r.statusCategory === "completed").length} hint={`${progress}% de avance medio`} />
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+            <StatTile label="Challenges" value={valid.length} hint={`${projects.length} journeys`} />
+            <StatTile label="Activos" value={open.filter((r) => r.state === "active").length} hint={`${open.filter((r) => r.state === "inactive").length} inactivos`} />
             <StatTile
               label="Retrasados"
               icon={<TriangleAlert className="size-3.5 text-viz-critical" />}
@@ -90,38 +134,16 @@ async function ProgramContent({ params }: Pick<PageProps<"/programas/[id]">, "pa
             />
           </div>
 
-          {groups.map((g) => (
-            <SectionCard key={g.key} title={g.title} description={g.dates ?? undefined} bodyClassName="p-0">
-              <ul className="grid grid-cols-1 divide-y">
-                {g.rows.map((r) => {
-                  const status = statusById.get(r.statusId);
-                  const type = typeById.get(r.typeId);
-                  const closed = CLOSED_CATEGORIES.includes(r.statusCategory);
-                  return (
-                    <li key={r.id}>
-                      <Link href={`/recursos/${r.id}`} className="flex items-center gap-3 px-4 py-2 hover:bg-subtle">
-                        {status && <StatusIcon category={status.category} color={status.color} />}
-                        <span className="w-28 shrink-0 font-mono text-[11px] text-muted-foreground">{r.code}</span>
-                        <TypeIcon icon={type?.icon} />
-                        <span className="min-w-0 flex-1 truncate text-[13px]">{r.title}</span>
-                        <span className="hidden w-32 truncate text-xs text-muted-foreground md:block">{status?.name}</span>
-                        <span className="w-24">
-                          <ProgressBar value={r.progress} className="h-1" />
-                        </span>
-                        <AvatarStack users={lookups.roles.map((role) => lookups.users.find((u) => u.id === r.assignments[role.id]))} size="xs" />
-                        <DueDate date={r.dueDate} today={today} closed={closed} className="w-16 text-right text-xs" />
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
-            </SectionCard>
-          ))}
-          {groups.length === 0 && (
-            <EmptyState icon={Layers} title="Este programa aún no tiene recursos">
-              <NewResourceButton defaults={{ programId: program.id }} variant="outline" />
-            </EmptyState>
-          )}
+          <ProgramChallenges
+            programId={program.id}
+            groups={groups}
+            canEdit={canEdit}
+            programs={canEdit ? lookups.programs.filter((candidate) => candidate.id !== program.id).map((candidate) => ({
+              value: candidate.id,
+              label: `${candidate.name} (${candidate.code})`,
+              group: lookups.clients.find((owner) => owner.id === candidate.clientId)?.name,
+            })) : []}
+          />
           <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
             <ColorDot color={program.color} /> Los códigos de los recursos siguen la plantilla definida en Configuración.
           </p>

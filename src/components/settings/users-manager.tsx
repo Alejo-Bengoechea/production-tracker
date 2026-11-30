@@ -4,7 +4,6 @@ import { Pencil, Plus } from "lucide-react";
 import { useState } from "react";
 import { cn } from "cn";
 import { ColorPicker, Field, FormSelect } from "@/components/shared/form-controls";
-import { ColorDot } from "@/components/shared/misc";
 import { UserAvatar } from "@/components/shared/user-avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,7 +16,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { ACCESS_LEVELS, type AccessLevel, type Role, type User } from "@/db/schema";
+import { ACCESS_LEVELS, type AccessLevel, type UserRole, type User } from "@/db/schema";
+import { canManageAccess } from "@/lib/access";
 import { ACCESS_META, PALETTE } from "@/lib/constants";
 import { useAction } from "@/lib/use-action";
 import { saveUserAction } from "@/server/actions/settings";
@@ -28,11 +28,13 @@ export function UsersManager({
   users,
   roles,
   canEdit,
+  actorAccess,
   stats,
 }: {
   users: User[];
-  roles: Role[];
+  roles: UserRole[];
   canEdit: boolean;
+  actorAccess: AccessLevel;
   stats: Record<string, { open: number }>;
 }) {
   const [editing, setEditing] = useState<Editing>(null);
@@ -66,7 +68,7 @@ export function UsersManager({
           </thead>
           <tbody className="divide-y">
             {users.map((u) => {
-              const role = roles.find((r) => r.id === u.roleId);
+              const role = roles.find((r) => r.id === u.userRoleId);
               return (
                 <tr key={u.id} className={cn("hover:bg-subtle", !u.active && "opacity-60")}>
                   <td className="px-4 py-2">
@@ -79,13 +81,7 @@ export function UsersManager({
                     </div>
                   </td>
                   <td className="px-2 py-2">
-                    {role ? (
-                      <span className="inline-flex items-center gap-1.5">
-                        <ColorDot color={role.color} /> {role.key} · {role.name}
-                      </span>
-                    ) : (
-                      <span className="text-muted-foreground">—</span>
-                    )}
+                    {role?.name ?? "—"}
                   </td>
                   <td className="px-2 py-2">{ACCESS_META[u.access].label}</td>
                   <td className="px-2 py-2 text-right tabular">{u.capacityHours} h/sem</td>
@@ -97,7 +93,7 @@ export function UsersManager({
                     </span>
                   </td>
                   <td className="px-2 py-2">
-                    {canEdit && (
+                    {canEdit && canManageAccess(actorAccess, u.access) && (
                       <Button size="icon-xs" variant="ghost" aria-label={`Editar ${u.name}`} onClick={() => setEditing({ user: u })}>
                         <Pencil />
                       </Button>
@@ -109,29 +105,32 @@ export function UsersManager({
           </tbody>
         </table>
       </div>
-      {editing && <UserDialog key={editing.user?.id ?? "new"} user={editing.user} roles={roles} onClose={() => setEditing(null)} />}
+      {editing && <UserDialog key={editing.user?.id ?? "new"} user={editing.user} roles={roles} actorAccess={actorAccess} onClose={() => setEditing(null)} />}
     </div>
   );
 }
 
-function UserDialog({ user, roles, onClose }: { user: User | null; roles: Role[]; onClose: () => void }) {
+function UserDialog({ user, roles, actorAccess, onClose }: { user: User | null; roles: UserRole[]; actorAccess: AccessLevel; onClose: () => void }) {
   const [form, setForm] = useState({
-    name: user?.name ?? "",
+    firstName: user?.firstName || user?.name || "",
+    lastName: user?.lastName ?? "",
+    password: "",
     email: user?.email ?? "",
-    roleId: user?.roleId ?? null,
-    access: user?.access ?? ("editor" as AccessLevel),
+    userRoleId: user?.userRoleId ?? null,
+    access: user?.access ?? ("viewer" as AccessLevel),
     capacityHours: user?.capacityHours ?? 37.5,
     color: user?.color ?? PALETTE[0],
     active: user?.active ?? true,
   });
   const { pending, run } = useAction();
+  const accessOptions = ACCESS_LEVELS.filter((access) => canManageAccess(actorAccess, access) && (!user?.isDummy || access !== "superadmin"));
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{user ? `Editar ${user.name}` : "Nuevo usuario"}</DialogTitle>
-          <DialogDescription>Los usuarios inactivos conservan su historial pero no pueden recibir asignaciones.</DialogDescription>
+          <DialogDescription>Las cuentas NETEX tienen acceso según su nivel. Los perfiles de referencia solo se usan en asignaciones.</DialogDescription>
         </DialogHeader>
         <form
           id="user-form"
@@ -143,24 +142,37 @@ function UserDialog({ user, roles, onClose }: { user: User | null; roles: Role[]
         >
           <div className="grid grid-cols-2 gap-3">
             <Field label="Nombre">
-              <Input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+              <Input required value={form.firstName} onChange={(e) => setForm({ ...form, firstName: e.target.value })} />
+            </Field>
+            <Field label="Apellido">
+              <Input value={form.lastName} onChange={(e) => setForm({ ...form, lastName: e.target.value })} />
             </Field>
             <Field label="Email">
               <Input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
             </Field>
-            <Field label="Rol de producción">
+            {!user?.isDummy && <Field label={user?.kind === "account" ? "Nueva contraseña (opcional)" : "Contraseña"}>
+              <Input required={user?.kind !== "account"} minLength={14} maxLength={128} type="password" autoComplete="new-password"
+                value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+            </Field>}
+            <Field label="Rol">
               <FormSelect
-                value={form.roleId}
-                onChange={(v) => setForm({ ...form, roleId: v })}
-                emptyLabel="Sin rol (coordinación)"
-                options={roles.map((r) => ({ value: r.id, label: `${r.key} · ${r.name}`, icon: <ColorDot color={r.color} /> }))}
+                value={form.userRoleId}
+                onChange={(v) => {
+                  const role = roles.find((item) => item.id === v);
+                  setForm((current) => ({
+                    ...current, userRoleId: v,
+                    access: role && accessOptions.includes(role.defaultAccess) ? role.defaultAccess : current.access,
+                  }));
+                }}
+                emptyLabel="Sin rol"
+                options={roles.map((r) => ({ value: r.id, label: r.name }))}
               />
             </Field>
             <Field label="Nivel de acceso">
               <FormSelect
                 value={form.access}
-                onChange={(v) => setForm({ ...form, access: (v ?? "editor") as AccessLevel })}
-                options={ACCESS_LEVELS.map((a) => ({ value: a, label: ACCESS_META[a].label }))}
+                onChange={(v) => { if (v) setForm({ ...form, access: v as AccessLevel }); }}
+                options={accessOptions.map((a) => ({ value: a, label: ACCESS_META[a].label }))}
               />
             </Field>
             <Field label="Capacidad semanal (h)">

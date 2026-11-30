@@ -1,6 +1,7 @@
 "use client";
 
 import { Trash2 } from "lucide-react";
+import { useDeleteConfirmation } from "@/components/shared/delete-confirmation";
 import { useState, useTransition } from "react";
 import { toast } from "sonner";
 import { UserAvatar } from "@/components/shared/user-avatar";
@@ -23,6 +24,7 @@ export function Comments({
   currentUser: { id: string; name: string; color: string; isAdmin: boolean };
   canEdit: boolean;
 }) {
+  const confirmDelete = useDeleteConfirmation();
   const [body, setBody] = useState("");
   const [pending, startTransition] = useTransition();
   const byId = new Map(users.map((u) => [u.id, u]));
@@ -57,12 +59,10 @@ export function Comments({
                       type="button"
                       aria-label="Eliminar comentario"
                       className="invisible ml-auto text-muted-foreground hover:text-danger group-hover:visible"
-                      onClick={() =>
-                        startTransition(async () => {
+                      onClick={() => confirmDelete("¿Eliminar el comentario?", () => startTransition(async () => {
                           const res = await deleteCommentAction(c.id);
                           if (!res.ok) toast.error(res.error);
-                        })
-                      }
+                        }))}
                     >
                       <Trash2 className="size-3.5" />
                     </button>

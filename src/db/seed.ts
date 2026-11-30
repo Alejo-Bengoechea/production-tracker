@@ -3,10 +3,12 @@
  * Las fechas se calculan respecto a hoy para que el dashboard y las alertas tengan sentido.
  * Ejecutar con `npm run db:seed` (borra los datos existentes).
  */
-import { asc, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db } from "./index";
+import { seedChallenges } from "./seed-challenges";
 import * as s from "./schema";
 import { addDaysISO, todayISO, fromISODate, nextWorkingDay } from "../lib/domain/dates";
+import { STANDARD_WORKFLOW } from "../lib/domain/workflow-definition";
 import { createResource } from "../server/services/resources";
 import { logActivity } from "../server/services/activity";
 import { setSettings, SETTINGS_DEFAULTS } from "../server/services/settings";
@@ -36,22 +38,22 @@ const notFuture = (d: Date) => (d.getTime() > Date.now() ? new Date(Date.now() -
 
 async function wipe() {
   for (const table of [
+    s.challenges,
     s.savedViews,
     s.activities,
     s.comments,
     s.resourceDependencies,
-    s.resourceStages,
     s.resourceAssignments,
     s.resources,
     s.projects,
     s.programs,
     s.clients,
     s.resourceTypes,
-    s.workflowStages,
     s.workflows,
+    s.userPhotos,
     s.users,
+    s.people,
     s.roles,
-    s.statuses,
     s.settings,
   ]) {
     await db.delete(table);
@@ -70,19 +72,20 @@ async function main() {
   await db.insert(s.roles).values(Object.values(role));
 
   // ─── Usuarios ────────────────────────────────────────────────────────────
-  const u = (name: string, email: string, roleId: string | null, access: s.AccessLevel, color: string, capacityHours = 37.5) => ({
-    id: id(), name, email, roleId, access, color, capacityHours,
-  });
+  const u = (name: string, email: string, roleId: string | null, access: s.AccessLevel, color: string, capacityHours = 37.5) => {
+    const [firstName, ...rest] = name.split(" ");
+    return { id: id(), name, firstName, lastName: rest.join(" "), email, roleId, access, color, capacityHours };
+  };
   const people = {
     marta: u("Marta Ibáñez", "marta.ibanez@learnops.local", null, "admin", "#0ea5e9", 35),
-    daniel: u("Daniel Ortega", "daniel.ortega@learnops.local", role.DI.id, "editor", "#8b5cf6"),
-    lucia: u("Lucía Navarro", "lucia.navarro@learnops.local", role.DI.id, "editor", "#a855f7"),
-    pablo: u("Pablo Serrano", "pablo.serrano@learnops.local", role.DI.id, "editor", "#6366f1", 30),
-    irene: u("Irene Castillo", "irene.castillo@learnops.local", role.DG.id, "editor", "#ec4899"),
-    sergio: u("Sergio Vidal", "sergio.vidal@learnops.local", role.DG.id, "editor", "#f43f5e"),
-    nerea: u("Nerea Molina", "nerea.molina@learnops.local", role.DG.id, "editor", "#f97316"),
-    javier: u("Javier Romero", "javier.romero@learnops.local", role.QA.id, "editor", "#14b8a6"),
-    carmen: u("Carmen Delgado", "carmen.delgado@learnops.local", role.QA.id, "editor", "#10b981", 30),
+    daniel: u("Daniel Ortega", "daniel.ortega@learnops.local", role.DI.id, "manager", "#8b5cf6"),
+    lucia: u("Lucía Navarro", "lucia.navarro@learnops.local", role.DI.id, "manager", "#a855f7"),
+    pablo: u("Pablo Serrano", "pablo.serrano@learnops.local", role.DI.id, "manager", "#6366f1", 30),
+    irene: u("Irene Castillo", "irene.castillo@learnops.local", role.DG.id, "manager", "#ec4899"),
+    sergio: u("Sergio Vidal", "sergio.vidal@learnops.local", role.DG.id, "manager", "#f43f5e"),
+    nerea: u("Nerea Molina", "nerea.molina@learnops.local", role.DG.id, "manager", "#f97316"),
+    javier: u("Javier Romero", "javier.romero@learnops.local", role.QA.id, "manager", "#14b8a6"),
+    carmen: u("Carmen Delgado", "carmen.delgado@learnops.local", role.QA.id, "manager", "#10b981", 30),
     oscar: u("Óscar Prieto", "oscar.prieto@learnops.local", null, "viewer", "#64748b", 0),
   };
   await db.insert(s.users).values(Object.values(people));
@@ -92,49 +95,26 @@ async function main() {
     [role.QA.id]: [people.javier, people.carmen],
   };
 
-  // ─── Estados ─────────────────────────────────────────────────────────────
-  const st = {
-    backlog: { id: id(), name: "Backlog", color: "#a1a1aa", category: "backlog" as const, sortOrder: 0 },
-    todo: { id: id(), name: "Por iniciar", color: "#64748b", category: "unstarted" as const, sortOrder: 1, isDefault: true },
-    progress: { id: id(), name: "En producción", color: "#3b82f6", category: "started" as const, sortOrder: 2 },
-    review: { id: id(), name: "Revisión interna", color: "#f59e0b", category: "review" as const, sortOrder: 3 },
-    feedback: { id: id(), name: "Feedback cliente", color: "#8b5cf6", category: "review" as const, sortOrder: 4 },
-    blocked: { id: id(), name: "Bloqueado", color: "#ef4444", category: "blocked" as const, sortOrder: 5 },
-    done: { id: id(), name: "Entregado", color: "#22c55e", category: "completed" as const, sortOrder: 6 },
-    canceled: { id: id(), name: "Cancelado", color: "#9ca3af", category: "canceled" as const, sortOrder: 7 },
-  };
-  await db.insert(s.statuses).values(Object.values(st));
+  // ─── Personas asignables (DI/DG/QA/Cliente del Tracker de challenges) ────
+  const assignable = (name: string, category: s.PeopleCategory, color: string) => ({ id: id(), name, category, color });
+  await db.insert(s.people).values([
+    assignable("Claudia Berghusen", "DI", "#8b5cf6"),
+    assignable("Dean James", "DI", "#8b5cf6"),
+    assignable("Eloísa Bielsa", "DG", "#ec4899"),
+    assignable("Flor Nesnech", "DG", "#ec4899"),
+    assignable("Caitlin Shubat", "QA", "#14b8a6"),
+    assignable("Elisa De La Torre", "QA", "#14b8a6"),
+    assignable("Renata Wildner", "client", "#f59e0b"),
+    assignable("Claudia Crudele", "client", "#f59e0b"),
+  ]);
 
   // ─── Flujos ──────────────────────────────────────────────────────────────
   const wf = {
-    standard: { id: id(), name: "Estándar e-learning", description: "Flujo completo para módulos SCORM e ILT", isDefault: true },
-    video: { id: id(), name: "Producción audiovisual", description: "Vídeos, animaciones y podcasts" },
-    micro: { id: id(), name: "Microlearning ágil", description: "Piezas breves con ciclo corto" },
+    standard: { id: id(), name: "Estándar", isDefault: true, stages: STANDARD_WORKFLOW },
+    fast: { id: id(), name: "Fast-track", isDefault: false },
+    hup: { id: id(), name: "HUP", isDefault: false },
   };
   await db.insert(s.workflows).values(Object.values(wf));
-  const stage = (workflowId: string, name: string, roleId: string, durationDays: number, color: string, sortOrder: number) => ({
-    id: id(), workflowId, name, roleId, durationDays, color, sortOrder,
-  });
-  await db.insert(s.workflowStages).values([
-    stage(wf.standard.id, "Análisis y kick-off", role.DI.id, 2, "#94a3b8", 0),
-    stage(wf.standard.id, "Guion y storyboard", role.DI.id, 5, "#8b5cf6", 1),
-    stage(wf.standard.id, "Diseño gráfico", role.DG.id, 4, "#ec4899", 2),
-    stage(wf.standard.id, "Desarrollo / maquetación", role.DG.id, 5, "#f97316", 3),
-    stage(wf.standard.id, "Revisión QA", role.QA.id, 2, "#14b8a6", 4),
-    stage(wf.standard.id, "Revisión cliente", role.DI.id, 3, "#f59e0b", 5),
-    stage(wf.standard.id, "Publicación y entrega", role.QA.id, 1, "#22c55e", 6),
-    stage(wf.video.id, "Guion", role.DI.id, 3, "#8b5cf6", 0),
-    stage(wf.video.id, "Storyboard visual", role.DG.id, 3, "#ec4899", 1),
-    stage(wf.video.id, "Animación / edición", role.DG.id, 6, "#f97316", 2),
-    stage(wf.video.id, "Locución y subtítulos", role.DG.id, 2, "#06b6d4", 3),
-    stage(wf.video.id, "Revisión QA", role.QA.id, 2, "#14b8a6", 4),
-    stage(wf.video.id, "Revisión cliente", role.DI.id, 2, "#f59e0b", 5),
-    stage(wf.video.id, "Entrega", role.QA.id, 1, "#22c55e", 6),
-    stage(wf.micro.id, "Guion", role.DI.id, 2, "#8b5cf6", 0),
-    stage(wf.micro.id, "Diseño y maquetación", role.DG.id, 2, "#ec4899", 1),
-    stage(wf.micro.id, "QA", role.QA.id, 1, "#14b8a6", 2),
-    stage(wf.micro.id, "Entrega", role.QA.id, 1, "#22c55e", 3),
-  ]);
 
   // ─── Tipos de recurso ────────────────────────────────────────────────────
   const type = (name: string, code: string, icon: string, defaultHours: number, defaultWorkflowId: string, sortOrder: number) => ({
@@ -142,13 +122,14 @@ async function main() {
   });
   const ty = {
     ELM: type("E-learning", "ELM", "monitor-play", 40, wf.standard.id, 0),
-    VID: type("Vídeo", "VID", "video", 30, wf.video.id, 1),
-    MIC: type("Microlearning", "MIC", "zap", 12, wf.micro.id, 2),
-    INF: type("Infografía", "INF", "image", 8, wf.micro.id, 3),
-    EVA: type("Evaluación", "EVA", "clipboard-check", 10, wf.micro.id, 4),
-    JOB: type("Job aid", "JOB", "file-text", 6, wf.micro.id, 5),
+    VID: type("Vídeo", "VID", "video", 30, wf.standard.id, 1),
+    MIC: type("Microlearning", "MIC", "zap", 12, wf.fast.id, 2),
+    INF: type("Infografía", "INF", "image", 8, wf.fast.id, 3),
+    EVA: type("Evaluación", "EVA", "clipboard-check", 10, wf.fast.id, 4),
+    JOB: type("Job aid", "JOB", "file-text", 6, wf.fast.id, 5),
     ILT: type("Presentación ILT", "ILT", "presentation", 24, wf.standard.id, 6),
-    POD: type("Podcast", "POD", "headphones", 16, wf.video.id, 7),
+    POD: type("Podcast", "POD", "headphones", 16, wf.standard.id, 7),
+    STL: type("Storyline", "STL", "monitor-play", 20, wf.hup.id, 8),
   };
   await db.insert(s.resourceTypes).values(Object.values(ty));
 
@@ -161,18 +142,24 @@ async function main() {
   };
   await db.insert(s.clients).values(Object.values(cl));
 
-  const prog = (clientId: string, name: string, code: string, color: string, description: string) => ({
-    id: id(), clientId, name, code, color, description, ownerId: people.marta.id,
+  const prog = (clientId: string, name: string, code: string, color: string) => ({
+    id: id(), clientId, name, code, color,
   });
   const pr = {
-    ONB: prog(cl.AMZL.id, "Onboarding Delivery Associates", "ONB", "#f59e0b", "Itinerario de incorporación para conductores de reparto"),
-    SEG: prog(cl.AMZL.id, "Seguridad en Última Milla", "SEG", "#ef4444", "Prevención de riesgos y conducción segura"),
-    FCX: prog(cl.OPS.id, "Excelencia Operativa FC", "FCX", "#3b82f6", "Lean, 5S y procesos de Fulfillment Center"),
-    LDR: prog(cl.OPS.id, "Academia de Liderazgo AM", "LDR", "#6366f1", "Desarrollo de Area Managers y líderes de turno"),
-    CXO: prog(cl.CS.id, "Customer Obsession", "CXO", "#14b8a6", "Calidad de contacto y experiencia de cliente"),
-    CLD: prog(cl.AWS.id, "Cloud Practitioner ES", "CLD", "#8b5cf6", "Localización y adaptación del itinerario de certificación"),
+    ONB: prog(cl.AMZL.id, "Onboarding Delivery Associates", "ONB", "#f59e0b"),
+    SEG: prog(cl.AMZL.id, "Seguridad en Última Milla", "SEG", "#ef4444"),
+    FCX: prog(cl.OPS.id, "Excelencia Operativa FC", "FCX", "#3b82f6"),
+    LDR: prog(cl.OPS.id, "Academia de Liderazgo AM", "LDR", "#6366f1"),
+    CXO: prog(cl.CS.id, "Customer Obsession", "CXO", "#14b8a6"),
+    CLD: prog(cl.AWS.id, "Cloud Practitioner ES", "CLD", "#8b5cf6"),
   };
   await db.insert(s.programs).values(Object.values(pr));
+  await db.insert(s.programResponsibles).values(
+    Object.values(pr).flatMap((p) => [
+      { id: id(), programId: p.id, side: "NTX" as const, userId: people.marta.id, sortOrder: 0 },
+      { id: id(), programId: p.id, side: "AMZ" as const, name: "Contacto AMZ", sortOrder: 0 },
+    ]),
+  );
 
   const proj = (programId: string, name: string, code: string, startOffset: number, endOffset: number) => ({
     id: id(), programId, name, code, startDate: addDaysISO(today, startOffset), endDate: addDaysISO(today, endOffset),
@@ -243,10 +230,10 @@ async function main() {
     [pr.LDR.id, null, "INF", "Mapa de competencias del líder"],
   ];
 
-  type Phase = "delivered" | "progress" | "review" | "feedback" | "blocked" | "unstarted" | "backlog" | "canceled";
+  // Fase narrativa usada solo para generar fechas/estado/actividad realistas.
+  type Phase = "delivered" | "progress" | "unstarted" | "inactive" | "archived";
   const phases: [Phase, number][] = [
-    ["delivered", 24], ["progress", 34], ["review", 10], ["feedback", 8],
-    ["blocked", 5], ["unstarted", 11], ["backlog", 6], ["canceled", 2],
+    ["delivered", 28], ["progress", 44], ["unstarted", 14], ["inactive", 10], ["archived", 4],
   ];
   const pickPhase = (): Phase => {
     let r = rand() * 100;
@@ -255,13 +242,11 @@ async function main() {
     }
     return "progress";
   };
-
-  const statusFor: Record<Phase, string> = {
-    delivered: st.done.id, progress: st.progress.id, review: st.review.id, feedback: st.feedback.id,
-    blocked: st.blocked.id, unstarted: st.todo.id, backlog: st.backlog.id, canceled: st.canceled.id,
+  const stateFor: Record<Phase, s.EntityState> = {
+    delivered: "archived", progress: "active", unstarted: "active", inactive: "inactive", archived: "archived",
   };
   const durations: Record<keyof typeof ty, [number, number]> = {
-    ELM: [20, 45], VID: [3, 8], MIC: [3, 7], INF: [1, 3], EVA: [10, 20], JOB: [2, 5], ILT: [120, 240], POD: [12, 25],
+    ELM: [20, 45], VID: [3, 8], MIC: [3, 7], INF: [1, 3], EVA: [10, 20], JOB: [2, 5], ILT: [120, 240], POD: [12, 25], STL: [15, 35],
   };
   const tagPool = ["obligatorio", "SCORM 1.2", "xAPI", "multilingüe", "accesibilidad", "refresh", "piloto", "2026"];
   const rr: Record<string, number> = {};
@@ -271,27 +256,21 @@ async function main() {
     return list[rr[roleId]].id;
   };
 
-  const workflowStageRows = await db.select().from(s.workflowStages).orderBy(asc(s.workflowStages.sortOrder));
   const created: { id: string; code: string; phase: Phase; programId: string; type: keyof typeof ty }[] = [];
 
   for (const [index, [programId, projectId, typeKey, title]] of specs.entries()) {
-    const phase = index < 3 ? (["progress", "review", "delivered"] as Phase[])[index] : pickPhase();
+    const phase = index < 3 ? (["progress", "progress", "delivered"] as Phase[])[index] : pickPhase();
     const t = ty[typeKey];
-    const stagesOfWf = workflowStageRows.filter((w) => w.workflowId === t.defaultWorkflowId);
-    const workDays = stagesOfWf.reduce((sum, x) => sum + x.durationDays, 0);
-    const calendarSpan = Math.ceil((workDays * 7) / 5);
+    const calendarSpan = Math.ceil(t.defaultHours / 5);
 
     let startOffset: number | null;
     let dueOffset: number | null;
     switch (phase) {
       case "delivered": startOffset = -between(calendarSpan + 10, calendarSpan + 45); dueOffset = startOffset + calendarSpan + between(0, 6); break;
       case "progress": startOffset = -between(3, Math.max(5, calendarSpan - 3)); dueOffset = startOffset + calendarSpan + between(-7, 8); break;
-      case "review": startOffset = -between(calendarSpan - 4, calendarSpan + 2); dueOffset = between(-2, 7); break;
-      case "feedback": startOffset = -between(calendarSpan - 3, calendarSpan + 3); dueOffset = between(-1, 6); break;
-      case "blocked": startOffset = -between(6, 14); dueOffset = between(-3, 12); break;
       case "unstarted": startOffset = between(1, 14); dueOffset = startOffset + calendarSpan + between(0, 6); break;
-      case "backlog": startOffset = null; dueOffset = rand() > 0.3 ? between(35, 75) : null; break;
-      case "canceled": startOffset = -between(25, 40); dueOffset = -between(2, 10); break;
+      case "inactive": startOffset = null; dueOffset = rand() > 0.3 ? between(35, 75) : null; break;
+      case "archived": startOffset = -between(25, 40); dueOffset = -between(2, 10); break;
     }
     // Inicio y deadline siempre en día laborable; la solicitud siempre en el pasado.
     const startDate = startOffset === null ? null : nextWorkingDay(addDaysISO(today, startOffset));
@@ -299,8 +278,8 @@ async function main() {
     const requestedAt = addDaysISO(today, Math.min(-1, (startOffset ?? -between(2, 10)) - between(3, 12)));
 
     const assignments: Record<string, string> = { [role.DI.id]: nextFor(role.DI.id) };
-    if (phase !== "backlog" || rand() > 0.5) assignments[role.DG.id] = nextFor(role.DG.id);
-    if (phase !== "backlog" && phase !== "unstarted") assignments[role.QA.id] = nextFor(role.QA.id);
+    if (phase !== "inactive" || rand() > 0.5) assignments[role.DG.id] = nextFor(role.DG.id);
+    if (phase !== "inactive" && phase !== "unstarted") assignments[role.QA.id] = nextFor(role.QA.id);
     else if (rand() > 0.5) assignments[role.QA.id] = nextFor(role.QA.id);
 
     const [dMin, dMax] = durations[typeKey];
@@ -309,13 +288,15 @@ async function main() {
       db,
       {
         title,
-        description: `Recurso del programa ${Object.values(pr).find((p) => p.id === programId)?.name}. Objetivo: que el participante sea capaz de aplicar los contenidos en su puesto desde el primer día.`,
+        version: "1",
+        description: `Challenge del programa ${Object.values(pr).find((p) => p.id === programId)?.name}. Objetivo: que el participante sea capaz de aplicar los contenidos en su puesto desde el primer día.`,
         typeId: t.id,
         programId,
         projectId,
-        statusId: st.todo.id,
+        workflowId: t.defaultWorkflowId,
+        state: stateFor[phase],
         priority: pick(["urgent", "high", "high", "medium", "medium", "medium", "low", "none"] as const),
-        language: pick(["es", "es", "es", "es", "en", "multi", "pt"]),
+        languages: pick([["es"], ["es"], ["es"], ["es"], ["en"], ["es", "en"], ["fr"]]),
         durationMinutes: between(dMin, dMax),
         estimatedHours: Math.round(t.defaultHours * (0.8 + rand() * 0.5)),
         requestedAt,
@@ -330,57 +311,18 @@ async function main() {
     );
     created.push({ id: res.id, code: res.code, phase, programId, type: typeKey });
 
-    // ─── Simulación del avance en el flujo ─────────────────────────────────
-    const stages = await db
-      .select({ rs: s.resourceStages, name: s.workflowStages.name })
-      .from(s.resourceStages)
-      .innerJoin(s.workflowStages, eq(s.resourceStages.stageId, s.workflowStages.id))
-      .where(eq(s.resourceStages.resourceId, res.id))
-      .orderBy(asc(s.resourceStages.sortOrder));
-    const n = stages.length;
-    let current: number;
-    switch (phase) {
-      case "delivered": current = n; break;
-      case "progress": {
-        const elapsed = startOffset !== null ? -startOffset : 0;
-        current = Math.min(n - 3, Math.max(0, Math.floor((elapsed / calendarSpan) * n)));
-        break;
-      }
-      case "review": current = Math.max(0, n - 3); break;
-      case "feedback": current = Math.max(0, n - 2); break;
-      case "blocked": current = Math.min(n - 1, between(1, 2)); break;
-      case "canceled": current = between(1, 2); break;
-      default: current = -1;
-    }
-
     const log: Parameters<typeof logActivity>[1] = [];
-    const actorFor = (idx: number) => stages[idx]?.rs.assigneeId ?? people.marta.id;
-    if (current >= 0 && startDate) {
-      log.push({ resourceId: res.id, entityType: "resource", entityLabel: res.code, userId: people.marta.id, action: "updated", field: "status", fromValue: st.todo.name, toValue: st.progress.name, createdAt: notFuture(at(startDate, 9)) });
+    const actor = Object.values(assignments)[0] ?? people.marta.id;
+    if (phase === "progress" && startDate) {
+      log.push({ resourceId: res.id, entityType: "resource", entityLabel: res.code, userId: actor, action: "updated", field: "state", fromValue: "Inactivo", toValue: "Activo", createdAt: notFuture(at(startDate, 9)) });
     }
-    for (const [i, { rs, name }] of stages.entries()) {
-      if (i < current) {
-        const doneAt = notFuture(at(rs.plannedEnd ?? today, 17));
-        await db.update(s.resourceStages).set({ state: "done", startedAt: at(rs.plannedStart ?? today, 9), completedAt: doneAt }).where(eq(s.resourceStages.id, rs.id));
-        log.push({ resourceId: res.id, entityType: "resource", entityLabel: res.code, userId: actorFor(i), action: "stage_completed", toValue: name, createdAt: doneAt });
-      } else if (i === current && phase !== "canceled") {
-        await db.update(s.resourceStages).set({ state: "in_progress", startedAt: notFuture(at(rs.plannedStart ?? today, 9)) }).where(eq(s.resourceStages.id, rs.id));
-      }
-    }
-
-    const update: Partial<typeof s.resources.$inferInsert> = { statusId: statusFor[phase] };
-    if (current >= 0 && current < n) update.currentStageId = stages[current].rs.stageId;
-    if (current >= n) update.currentStageId = stages[n - 1].rs.stageId;
     if (phase === "delivered" && dueDate) {
       const delivered = addDaysISO(dueDate, between(-3, 3));
-      update.deliveredAt = delivered > today ? addDaysISO(today, -1) : delivered;
-      log.push({ resourceId: res.id, entityType: "resource", entityLabel: res.code, userId: actorFor(n - 1), action: "updated", field: "status", fromValue: st.feedback.name, toValue: st.done.name, createdAt: notFuture(at(update.deliveredAt, 16)) });
+      const deliveredAt = delivered > today ? addDaysISO(today, -1) : delivered;
+      await db.update(s.resources).set({ deliveredAt }).where(eq(s.resources.id, res.id));
+      log.push({ resourceId: res.id, entityType: "resource", entityLabel: res.code, userId: actor, action: "updated", field: "state", fromValue: "Activo", toValue: "Archivado", createdAt: notFuture(at(deliveredAt, 16)) });
     }
-    if (phase !== "progress" && phase !== "delivered" && phase !== "unstarted" && phase !== "backlog") {
-      log.push({ resourceId: res.id, entityType: "resource", entityLabel: res.code, userId: people.marta.id, action: "updated", field: "status", fromValue: st.progress.name, toValue: Object.values(st).find((x) => x.id === statusFor[phase])!.name, createdAt: new Date(Date.now() - between(1, 48) * 3_600_000) });
-    }
-    update.updatedAt = new Date(Date.now() - between(1, 96) * 3_600_000);
-    await db.update(s.resources).set(update).where(eq(s.resources.id, res.id));
+    await db.update(s.resources).set({ updatedAt: new Date(Date.now() - between(1, 96) * 3_600_000) }).where(eq(s.resources.id, res.id));
     await logActivity(db, log);
   }
 
@@ -408,8 +350,8 @@ async function main() {
     ["nerea", "Iconografía lista y exportada en SVG para el equipo de desarrollo."],
     ["marta", "Bloqueado hasta que legal valide los textos de la evaluación."],
   ];
-  const active = created.filter((c) => ["progress", "review", "feedback", "blocked"].includes(c.phase));
-  for (const [i, c] of active.slice(0, 16).entries()) {
+  const activeForComments = created.filter((c) => c.phase === "progress");
+  for (const [i, c] of activeForComments.slice(0, 16).entries()) {
     const count = 1 + (i % 2);
     for (let k = 0; k < count; k++) {
       const [who, body] = commentPool[(i * 3 + k) % commentPool.length];
@@ -419,15 +361,16 @@ async function main() {
     }
   }
 
+  await seedChallenges(db);
+
   // ─── Vistas guardadas ────────────────────────────────────────────────────
   await db.insert(s.savedViews).values([
     { id: id(), userId: people.marta.id, name: "Retrasados", query: "vista=tabla&plazo=vencidos" },
-    { id: id(), userId: people.marta.id, name: "Kanban por etapa", query: "vista=kanban&agrupar=etapa" },
     { id: id(), userId: people.marta.id, name: "Amazon Logistics", query: `vista=tabla&cliente=${cl.AMZL.id}` },
   ]);
 
   console.log(
-    `✓ Seed completado: ${created.length} recursos, ${Object.keys(people).length} usuarios, ${Object.keys(pr).length} programas`,
+    `✓ Seed completado: ${created.length} challenges, ${Object.keys(people).length} usuarios, ${Object.keys(pr).length} programas`,
   );
 }
 

@@ -6,7 +6,6 @@ import { useSyncExternalStore } from "react";
 export interface CreateDefaults {
   programId?: string;
   projectId?: string;
-  statusId?: string;
   dueDate?: string;
   priority?: string;
 }

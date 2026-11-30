@@ -1,0 +1,1 @@
+ALTER TABLE `resources` ADD `journey_order` integer;

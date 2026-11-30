@@ -1,0 +1,1 @@
+ALTER TABLE `account_sessions` ADD `preview_user_id` text;

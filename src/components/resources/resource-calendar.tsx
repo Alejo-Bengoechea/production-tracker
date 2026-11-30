@@ -1,5 +1,7 @@
 "use client";
 
+import { VacationConflict } from "@/components/shared/vacation-conflict";
+
 import {
   addMonths,
   eachDayOfInterval,
@@ -11,46 +13,36 @@ import {
   startOfWeek,
 } from "date-fns";
 import { es } from "date-fns/locale";
-import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { cn } from "cn";
-import { StatusIcon } from "@/components/shared/icons";
+import { StateIcon } from "@/components/shared/icons";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Switch } from "@/components/ui/switch";
-import { CLOSED_CATEGORIES } from "@/lib/constants";
 import { fromISODate, toISODate } from "@/lib/domain/dates";
-import { ui } from "@/lib/ui-store";
-import type { Lookups } from "@/server/queries/lookups";
-import type { ResourceRow, StageSegment } from "@/server/queries/resources";
+import { CHALLENGE_STATUS_META } from "@/lib/domain/challenge-pipeline";
+import type { ResourceRow } from "@/server/queries/resources";
 import type { ResourceRowsApi } from "./use-resource-rows";
 
 const WEEKDAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const MAX_VISIBLE = 4;
 
-type CalendarEvent =
-  | { kind: "due"; date: string; row: ResourceRow }
-  | { kind: "stage"; date: string; row: ResourceRow; stage: StageSegment };
+type CalendarEvent = { date: string | null; row: ResourceRow };
 
 export function ResourceCalendar({
   api,
-  lookups,
-  stages,
   today,
   month,
   onMonthChange,
   canEdit,
 }: {
   api: ResourceRowsApi;
-  lookups: Lookups;
-  stages: StageSegment[];
   today: string;
   month: string;
   onMonthChange: (month: string) => void;
   canEdit: boolean;
 }) {
-  const [showStages, setShowStages] = useState(false);
   const [dragOver, setDragOver] = useState<string | null>(null);
   const monthDate = fromISODate(`${month}-01`);
   const days = eachDayOfInterval({
@@ -60,22 +52,14 @@ export function ResourceCalendar({
 
   const events = useMemo(() => {
     const byDay = new Map<string, CalendarEvent[]>();
-    const push = (e: CalendarEvent) => byDay.set(e.date, [...(byDay.get(e.date) ?? []), e]);
-    const rowById = new Map(api.rows.map((r) => [r.id, r]));
-    for (const r of api.rows) if (r.dueDate) push({ kind: "due", date: r.dueDate, row: r });
-    if (showStages) {
-      for (const s of stages) {
-        const row = rowById.get(s.resourceId);
-        if (row && s.plannedEnd && (s.state === "pending" || s.state === "in_progress") && !CLOSED_CATEGORIES.includes(row.statusCategory)) {
-          push({ kind: "stage", date: s.plannedEnd, row, stage: s });
-        }
-      }
+    for (const row of api.rows) {
+      if (row.dueDate) byDay.set(row.dueDate, [...(byDay.get(row.dueDate) ?? []), { date: row.dueDate, row }]);
     }
     return byDay;
-  }, [api.rows, stages, showStages]);
+  }, [api.rows]);
 
-  const statusById = new Map(lookups.statuses.map((s) => [s.id, s]));
   const shift = (n: number) => onMonthChange(format(addMonths(monthDate, n), "yyyy-MM"));
+  const unscheduled = api.rows.filter((row) => !row.dueDate);
 
   return (
     <div className="flex h-full flex-col">
@@ -90,12 +74,14 @@ export function ResourceCalendar({
         <Button size="icon-sm" variant="outline" aria-label="Mes siguiente" onClick={() => shift(1)}>
           <ChevronRight />
         </Button>
-        <label className="ml-4 flex items-center gap-2 text-xs text-muted-foreground">
-          <Switch size="sm" checked={showStages} onCheckedChange={setShowStages} />
-          Mostrar fin de etapas
-        </label>
+        {unscheduled.length > 0 && <Popover>
+          <PopoverTrigger asChild><Button size="sm" variant="outline">Sin fecha · {unscheduled.length}</Button></PopoverTrigger>
+          <PopoverContent className="grid max-h-72 w-80 gap-1 overflow-auto p-2">
+            {unscheduled.map((row) => <EventChip key={row.id} event={{ date: null, row }} today={today} draggable={canEdit} />)}
+          </PopoverContent>
+        </Popover>}
         <p className="ml-auto text-xs text-muted-foreground">
-          {canEdit ? "Arrastra un recurso a otro día para cambiar su deadline." : "Vista de deadlines."}
+          {canEdit ? "Arrastra un challenge a otro día para cambiar su deadline." : "Vista de deadlines."}
         </p>
       </div>
       <div className="grid grid-cols-7 border-y bg-subtle text-xs font-medium text-muted-foreground">
@@ -108,7 +94,7 @@ export function ResourceCalendar({
       <div className="grid min-h-0 flex-1 auto-rows-fr grid-cols-7 overflow-y-auto">
         {days.map((day) => {
           const iso = toISODate(day);
-          const list = (events.get(iso) ?? []).sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "due" ? -1 : 1));
+          const list = events.get(iso) ?? [];
           const isToday = iso === today;
           const weekend = day.getDay() === 0 || day.getDay() === 6;
           return (
@@ -142,19 +128,9 @@ export function ResourceCalendar({
                 >
                   {format(day, "d")}
                 </span>
-                {canEdit && (
-                  <button
-                    type="button"
-                    aria-label={`Nuevo recurso con deadline ${iso}`}
-                    onClick={() => ui.openCreate({ dueDate: iso })}
-                    className="hidden size-5 items-center justify-center rounded text-muted-foreground hover:bg-accent group-hover/day:flex"
-                  >
-                    <Plus className="size-3" />
-                  </button>
-                )}
               </div>
               {list.slice(0, MAX_VISIBLE).map((e) => (
-                <EventChip key={`${e.kind}:${e.row.id}:${e.kind === "stage" ? e.stage.id : ""}`} event={e} today={today} status={statusById.get(e.row.statusId)} draggable={canEdit && e.kind === "due"} />
+                <EventChip key={e.row.id} event={e} today={today} draggable={canEdit} />
               ))}
               {list.length > MAX_VISIBLE && (
                 <Popover>
@@ -164,7 +140,7 @@ export function ResourceCalendar({
                   <PopoverContent className="grid w-72 gap-1 p-2">
                     <p className="px-1 pb-1 text-xs font-medium capitalize">{format(day, "EEEE d MMMM", { locale: es })}</p>
                     {list.map((e) => (
-                      <EventChip key={`p:${e.kind}:${e.row.id}:${e.kind === "stage" ? e.stage.id : ""}`} event={e} today={today} status={statusById.get(e.row.statusId)} draggable={false} />
+                      <EventChip key={`p:${e.row.id}`} event={e} today={today} draggable={false} />
                     ))}
                   </PopoverContent>
                 </Popover>
@@ -177,34 +153,11 @@ export function ResourceCalendar({
   );
 }
 
-function EventChip({
-  event,
-  today,
-  status,
-  draggable,
-}: {
-  event: CalendarEvent;
-  today: string;
-  status: Lookups["statuses"][number] | undefined;
-  draggable: boolean;
-}) {
+function EventChip({ event, today, draggable }: { event: CalendarEvent; today: string; draggable: boolean }) {
   const { row } = event;
-  const closed = CLOSED_CATEGORIES.includes(row.statusCategory);
-  const overdue = !closed && event.date < today;
-  if (event.kind === "stage") {
-    return (
-      <Link
-        href={`/recursos/${row.id}`}
-        title={`${event.stage.name} · ${row.code} ${row.title}`}
-        className="flex items-center gap-1 truncate rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent"
-      >
-        <span className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: event.stage.color }} />
-        <span className="truncate">
-          {event.stage.name} · <span className="font-mono">{row.code}</span>
-        </span>
-      </Link>
-    );
-  }
+  const closed = row.state === "archived";
+  const overdue = !closed && event.date !== null && event.date < today;
+  const status = CHALLENGE_STATUS_META[row.productionStatus];
   return (
     <Link
       href={`/recursos/${row.id}`}
@@ -213,7 +166,7 @@ function EventChip({
         e.dataTransfer.setData("text/resource-id", row.id);
         e.dataTransfer.effectAllowed = "move";
       }}
-      title={`${row.code} · ${row.title}`}
+      title={`${row.code} · ${row.title} · ${row.workflowName} · ${status.label}`}
       className={cn(
         "flex items-center gap-1.5 truncate rounded-md border bg-card px-1.5 py-1 text-[11px] shadow-xs transition-colors hover:border-foreground/20",
         overdue && "border-danger/30 bg-danger/5",
@@ -221,8 +174,10 @@ function EventChip({
         draggable && "cursor-grab",
       )}
     >
-      {status && <StatusIcon category={status.category} color={status.color} className="size-3" />}
+      <StateIcon state={row.state} className="size-3" />
       <span className={cn("truncate font-medium", closed && "line-through")}>{row.title}</span>
+      <span className={cn("ml-auto hidden shrink-0 rounded px-1 text-[10px] xl:inline", status.className)}>{status.label}</span>
+      <VacationConflict conflicts={row.vacationConflicts} />
     </Link>
   );
 }

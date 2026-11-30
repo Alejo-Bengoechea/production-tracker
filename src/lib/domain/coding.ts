@@ -8,8 +8,8 @@ export const DEFAULT_CODE_TEMPLATE = "{PROGRAMA}-{TIPO}-{SEQ}";
 export const CODE_TOKENS = [
   { token: "{CLIENTE}", label: "Código de cliente", example: "AMZL" },
   { token: "{PROGRAMA}", label: "Código de programa", example: "ONB" },
-  { token: "{PROYECTO}", label: "Código de proyecto (o GEN)", example: "P01" },
-  { token: "{TIPO}", label: "Código de tipo de recurso", example: "ELM" },
+  { token: "{PROYECTO}", label: "Código de journey (o GEN)", example: "P01" },
+  { token: "{TIPO}", label: "Código de tipo de challenge", example: "ELM" },
   { token: "{AÑO}", label: "Año (4 dígitos)", example: "2026" },
   { token: "{SEQ}", label: "Secuencia por programa (001)", example: "001" },
 ] as const;

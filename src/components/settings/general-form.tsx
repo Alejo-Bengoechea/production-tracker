@@ -31,7 +31,7 @@ export function GeneralSettingsForm({ settings, canEdit }: { settings: AppSettin
 
       <SectionCard
         title="Sistema de codificación"
-        description="Plantilla para generar el código de cada recurso nuevo. La secuencia es correlativa por programa."
+        description="Plantilla para generar el código de cada challenge nuevo. La secuencia es correlativa por programa."
       >
         <div className="grid gap-3">
           <Field label="Plantilla">
@@ -60,24 +60,10 @@ export function GeneralSettingsForm({ settings, canEdit }: { settings: AppSettin
             <span className="text-xs text-muted-foreground">Vista previa: </span>
             <span className="font-mono font-medium">{previewCode(form.codeTemplate)}</span>
             <p className="mt-1 text-[11px] text-muted-foreground">
-              {CODE_TOKENS.map((t) => `${t.token} = ${t.label.toLowerCase()}`).join(" · ")}. Los recursos existentes conservan su código; puedes regenerarlo desde su ficha.
+              {CODE_TOKENS.map((t) => `${t.token} = ${t.label.toLowerCase()}`).join(" · ")}. Los challenges existentes conservan su código; puedes regenerarlo desde su ficha.
             </p>
           </div>
         </div>
-      </SectionCard>
-
-      <SectionCard title="Alertas y plazos">
-        <Field label="Días de antelación para «Vence pronto»" hint="Los recursos con deadline dentro de este margen aparecen en Alertas y en el dashboard.">
-          <Input
-            type="number"
-            min={0}
-            max={60}
-            className="w-28"
-            value={form.alertDays}
-            disabled={!canEdit}
-            onChange={(e) => setForm({ ...form, alertDays: Number(e.target.value) })}
-          />
-        </Field>
       </SectionCard>
 
       {canEdit && (

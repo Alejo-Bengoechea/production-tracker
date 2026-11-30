@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { GeneralSettingsForm } from "@/components/settings/general-form";
 import { Skeleton } from "@/components/ui/skeleton";
-import { getCurrentUser } from "@/server/auth";
+import { getCurrentUser, canWrite } from "@/server/auth";
 import { getSettings } from "@/server/services/settings";
 
 export const metadata: Metadata = { title: "Configuración" };
@@ -17,5 +17,5 @@ export default function GeneralSettingsPage() {
 
 async function Content() {
   const [settings, user] = await Promise.all([getSettings(), getCurrentUser()]);
-  return <GeneralSettingsForm settings={settings} canEdit={user.access === "admin"} />;
+  return <GeneralSettingsForm settings={settings} canEdit={canWrite(user, "admin")} />;
 }

@@ -17,9 +17,9 @@ const ACTIONS = [
 ];
 
 const ENTITIES = [
-  { value: "resource", label: "Recursos" },
+  { value: "resource", label: "Challenges" },
   { value: "program", label: "Programas" },
-  { value: "project", label: "Proyectos" },
+  { value: "project", label: "Journeys" },
   { value: "client", label: "Clientes" },
   { value: "user", label: "Usuarios" },
   { value: "workflow", label: "Flujos" },

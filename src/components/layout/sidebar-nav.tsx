@@ -1,66 +1,41 @@
 "use client";
 
 import {
-  Bell,
+  Wallet,
   Bookmark,
   FolderKanban,
   History,
   Inbox,
-  Layers,
+  Palmtree,
   LayoutDashboard,
-  Plus,
-  Search,
+  ListTodo,
   Settings,
+  Sheet,
+  UserRound,
   Users,
   X,
 } from "lucide-react";
 import Link from "next/link";
+import { useDeleteConfirmation } from "@/components/shared/delete-confirmation";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useTransition } from "react";
 import { toast } from "sonner";
 import { cn } from "cn";
-import { Kbd } from "@/components/shared/misc";
-import { ui } from "@/lib/ui-store";
 import { deleteViewAction } from "@/server/actions/session";
 
 const NAV = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/recursos", label: "Recursos", icon: Layers },
+  { href: "/recursos", label: "Producción", icon: Sheet },
   { href: "/mi-trabajo", label: "Mi trabajo", icon: Inbox },
+  { href: "/tareas", label: "Tareas", icon: ListTodo },
   { href: "/equipo", label: "Equipo", icon: Users },
-  { href: "/programas", label: "Programas", icon: FolderKanban },
-  { href: "/alertas", label: "Alertas", icon: Bell },
+  { href: "/vacaciones", label: "Vacaciones", icon: Palmtree },
+  { href: "/programas", label: "Productos", icon: FolderKanban },
+  { href: "/finanzas", label: "Finanzas", icon: Wallet },
   { href: "/actividad", label: "Actividad", icon: History },
+  { href: "/perfil", label: "Perfil", icon: UserRound },
   { href: "/configuracion", label: "Configuración", icon: Settings },
 ] as const;
-
-export function SidebarActions() {
-  return (
-    <div className="flex gap-1.5 px-2 pb-2">
-      <button
-        type="button"
-        onClick={() => ui.setPalette(true)}
-        className="flex h-8 flex-1 items-center gap-2 rounded-md border bg-background px-2 text-xs text-muted-foreground shadow-xs transition-colors hover:bg-accent hover:text-foreground"
-      >
-        <Search className="size-3.5" />
-        Buscar…
-        <span className="ml-auto flex gap-0.5">
-          <Kbd>Ctrl</Kbd>
-          <Kbd>K</Kbd>
-        </span>
-      </button>
-      <button
-        type="button"
-        onClick={() => ui.openCreate()}
-        title="Nuevo recurso (C)"
-        aria-label="Nuevo recurso"
-        className="flex size-8 items-center justify-center rounded-md bg-primary text-primary-foreground shadow-xs transition-colors hover:bg-primary/90"
-      >
-        <Plus className="size-4" />
-      </button>
-    </div>
-  );
-}
 
 export function SidebarNav({ counts = {} }: { counts?: Record<string, number> }) {
   const pathname = usePathname();
@@ -97,7 +72,7 @@ export function NavLinks({
               <span
                 className={cn(
                   "ml-auto rounded-full px-1.5 text-[10px] font-semibold leading-4 tabular",
-                  item.href === "/alertas" ? "bg-danger/12 text-danger" : "bg-muted text-muted-foreground",
+                  "bg-muted text-muted-foreground",
                 )}
               >
                 {count}
@@ -110,7 +85,9 @@ export function NavLinks({
   );
 }
 
-export function SavedViewsNav({ views }: { views: { id: string; name: string; query: string }[] }) {
+type SavedView = { id: string; name: string; query: string };
+
+export function SavedViewsNav({ views, readOnly }: { views: SavedView[]; readOnly: boolean }) {
   return (
     <div className="pb-2">
       <p className="px-2 pb-1 pt-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
@@ -118,26 +95,27 @@ export function SavedViewsNav({ views }: { views: { id: string; name: string; qu
       </p>
       {views.length === 0 && (
         <p className="px-2 py-1 text-xs text-muted-foreground/80">
-          Guarda filtros desde Recursos para acceder rápido.
+          {readOnly ? "Este usuario no tiene vistas guardadas." : "Guarda filtros desde Challenges para acceder rápido."}
         </p>
       )}
-      <Suspense fallback={views.map((v) => <SavedViewLink key={v.id} view={v} active={false} />)}>
-        <SavedViewLinks views={views} />
+      <Suspense fallback={views.map((v) => <SavedViewLink key={v.id} view={v} active={false} readOnly={readOnly} />)}>
+        <SavedViewLinks views={views} readOnly={readOnly} />
       </Suspense>
     </div>
   );
 }
 
-function SavedViewLinks({ views }: { views: { id: string; name: string; query: string }[] }) {
+function SavedViewLinks({ views, readOnly }: { views: SavedView[]; readOnly: boolean }) {
   const pathname = usePathname();
   const params = useSearchParams();
   const current = params.toString();
   return views.map((v) => (
-    <SavedViewLink key={v.id} view={v} active={pathname === "/recursos" && current === v.query} />
+    <SavedViewLink key={v.id} view={v} active={pathname === "/recursos" && current === v.query} readOnly={readOnly} />
   ));
 }
 
-function SavedViewLink({ view, active }: { view: { id: string; name: string; query: string }; active: boolean }) {
+function SavedViewLink({ view, active, readOnly }: { view: SavedView; active: boolean; readOnly: boolean }) {
+  const confirmDelete = useDeleteConfirmation();
   const [pending, startTransition] = useTransition();
   return (
     <div
@@ -151,19 +129,17 @@ function SavedViewLink({ view, active }: { view: { id: string; name: string; que
         <Bookmark className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="truncate">{view.name}</span>
       </Link>
-      <button
+      {!readOnly && <button
         type="button"
         aria-label={`Eliminar vista ${view.name}`}
         className="mr-1 hidden size-5 items-center justify-center rounded text-muted-foreground hover:bg-background hover:text-foreground group-hover:flex"
-        onClick={() =>
-          startTransition(async () => {
+        onClick={() => confirmDelete(`¿Eliminar la vista «${view.name}»?`, () => startTransition(async () => {
             const res = await deleteViewAction(view.id);
             if (!res.ok) toast.error(res.error);
-          })
-        }
+          }))}
       >
         <X className="size-3" />
-      </button>
+      </button>}
     </div>
   );
 }

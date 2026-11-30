@@ -1,17 +1,16 @@
 import { CreateResourceDialog } from "@/components/resources/create-resource-dialog";
-import { getCurrentUser, hasAccess } from "@/server/auth";
+import { getCurrentUser, canWrite } from "@/server/auth";
 import { getLookups } from "@/server/queries/lookups";
-import { requestToday } from "@/server/request";
 import { CommandPalette, KeyboardShortcuts } from "./command-palette";
 
 /** Diálogos globales (crear recurso, búsqueda ⌘K) y atajos de teclado. */
 export async function GlobalOverlays() {
   const user = await getCurrentUser();
-  const [lookups, today] = await Promise.all([getLookups(), requestToday()]);
+  const lookups = await getLookups();
   return (
     <>
-      <CreateResourceDialog lookups={lookups} today={today} canCreate={hasAccess(user, "editor")} />
-      <CommandPalette lookups={lookups} />
+      {!user.readOnly && <CreateResourceDialog lookups={lookups} canCreate={canWrite(user, "manager")} />}
+      <CommandPalette lookups={lookups} readOnly={user.readOnly} />
       <KeyboardShortcuts />
     </>
   );
